@@ -3,15 +3,15 @@
 
 <head>
   <meta charset="utf-8">
-  <link rel="stylesheet" href="/main.css">
-  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="stylesheet" href="main.css">
+  <link rel="icon" type="image/x-icon" href="favicon.ico">
   <script type="module" src="./scripts/ui.js"></script>
   <script type="importmap">
     {
       "imports": {
-        "three": "/build/three.module.js",
-        "three/addons/": "/examples/jsm/",
-        "three/src/": "/src/"
+        "three": "./build/three.module.js",
+        "three/addons/": "./examples/jsm/",
+        "three/src/": "./src/"
       }
     }
     </script>
@@ -43,45 +43,45 @@
           <span id="sim-time">?/?/?</span>
         </div>
         <div class="title-bar-right-items title-bar-items">
-          <img id="population-icon" src="/icons/person.png">
+          <img id="population-icon" src="icons/person.png">
           <span id="population-counter">0</span>
         </div>
       </div>
       <div id="ui-toolbar" class="container">
         <button id='button-select' class="ui-button selected" data-type="select"
           onclick="ui.onToolSelected(event)">
-          <img class="toolbar-icon" src="/icons/select-color.png">
+          <img class="toolbar-icon" src="icons/select-color.png">
         </button>
         <button id='button-bulldoze' class="ui-button" data-type="bulldoze"
           onclick="ui.onToolSelected(event)">
-          <img class="toolbar-icon" src="/icons/bulldozer-color.png">
+          <img class="toolbar-icon" src="icons/bulldozer-color.png">
         </button>
         <button id='button-residential' class="ui-button" data-type="residential"
           onclick="ui.onToolSelected(event)">
-          <img class="toolbar-icon" src="/icons/house-color.png">
+          <img class="toolbar-icon" src="icons/house-color.png">
         </button>
         <button id='button-commercial' class="ui-button" data-type="commercial"
           onclick="ui.onToolSelected(event)">
-          <img class="toolbar-icon" src="/icons/store-color.png">
+          <img class="toolbar-icon" src="icons/store-color.png">
         </button>
         <button id='button-industrial' class="ui-button" data-type="industrial"
           onclick="ui.onToolSelected(event)">
-          <img class="toolbar-icon" src="/icons/factory-color.png">
+          <img class="toolbar-icon" src="icons/factory-color.png">
         </button>
         <button id='button-road' class="ui-button" data-type="road"
           onclick="ui.onToolSelected(event)">
-          <img class="toolbar-icon" src="/icons/road-color.png">
+          <img class="toolbar-icon" src="icons/road-color.png">
         </button>
         <button id='button-power-plant' class="ui-button" data-type="power-plant"
           onclick="ui.onToolSelected(event)">
-          <img class="toolbar-icon" src="/icons/power-color.png">
+          <img class="toolbar-icon" src="icons/power-color.png">
         </button>
         <button id='button-power-line' class="ui-button" data-type="power-line"
         onclick="ui.onToolSelected(event)">
-        <img class="toolbar-icon" src="/icons/power-line-color.png">
+        <img class="toolbar-icon" src="icons/power-line-color.png">
       </button>
         <button id='button-pause' class="ui-button" onclick="ui.togglePause()">
-          <img id='pause-button-icon' class="toolbar-icon" src="/icons/pause-color.png">
+          <img id='pause-button-icon' class="toolbar-icon" src="icons/pause-color.png">
         </button>
       </div>
       <div id="info-panel" class="container">
