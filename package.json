@@ -17,8 +17,8 @@
     "lucide-react": "^1.17.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
+    "express": "^5.2.1",
     "vite": "^8.0.14",
-    "express": "^4.21.2",
     "dotenv": "^17.2.3",
     "motion": "^12.23.24"
   },
