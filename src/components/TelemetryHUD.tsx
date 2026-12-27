@@ -4,14 +4,15 @@
  */
 
 import React from 'react';
-import { Telemetry, FlightMode } from '../types';
+import { Telemetry, FlightMode, DronePreset } from '../types';
 import { Shield, Battery, Wifi, Maximize2, Crosshair, HelpCircle, Navigation } from 'lucide-react';
 
 interface TelemetryHUDProps {
   telemetry: Telemetry;
   mode: FlightMode;
+  dronePreset?: DronePreset;
   missionName: string;
-  missionStatusText: string;
+  missionStatusText?: string;
   isMissionSuccess: boolean;
   score: number;
   timeLimit?: number;
@@ -24,6 +25,7 @@ interface TelemetryHUDProps {
 export const TelemetryHUD: React.FC<TelemetryHUDProps> = ({
   telemetry,
   mode,
+  dronePreset = 'racer',
   missionName,
   missionStatusText,
   isMissionSuccess,
@@ -35,6 +37,7 @@ export const TelemetryHUD: React.FC<TelemetryHUDProps> = ({
   isVrMode = false,
 }) => {
   const { position, velocity, attitude, battery, batteryVoltage, currentDraw, signalStrength } = telemetry;
+  const isFixedWing = dronePreset === 'fixedwing';
 
   // Convert angles to degrees
   const pitchDeg = Math.round(attitude.pitch * (180 / Math.PI));
@@ -43,12 +46,15 @@ export const TelemetryHUD: React.FC<TelemetryHUDProps> = ({
 
   // Helper values
   const horizontalSpeed = Math.sqrt(velocity.x * velocity.x + velocity.z * velocity.z);
-  const horizontalSpeedKmh = Math.round(horizontalSpeed * 3.6);
+  const displaySpeedKmh = isFixedWing && telemetry.airspeed !== undefined
+    ? Math.round(telemetry.airspeed * 3.6)
+    : Math.round(horizontalSpeed * 3.6);
   const altitudeRounded = Math.max(0, position.y).toFixed(1);
   const verticalSpeedRounded = velocity.y.toFixed(1);
 
   // Wind warning
   const isCloseToGround = position.y < 3.5 && position.y > 0.05;
+  const isStalling = isFixedWing && Boolean(telemetry.isStalling);
 
   // Battery warning
   const isBatteryLow = battery < 25;
@@ -82,8 +88,11 @@ export const TelemetryHUD: React.FC<TelemetryHUDProps> = ({
               <span className={`font-bold uppercase ${
                 mode === 'ACRO' ? 'text-amber-500' : mode === 'ALTHOLD' ? 'text-sky-500' : 'text-emerald-400'
               }`}>
-                {mode === 'ANGLE' ? 'Angle' : mode === 'ALTHOLD' ? 'AltHold' : 'Acro'}
+                {mode === 'ANGLE' ? (isFixedWing ? 'FBW' : 'Angle') : mode === 'ALTHOLD' ? 'AltHold' : 'Acro'}
               </span>
+              {isFixedWing && (
+                <span className="text-[#00ffcc] font-bold border-l border-neutral-700 pl-2">WING</span>
+              )}
             </div>
           </div>
 
@@ -108,21 +117,28 @@ export const TelemetryHUD: React.FC<TelemetryHUDProps> = ({
         {/* Center Reticle: Artificial Horizon Crosshair & Altitude/Speed Dials */}
         <div className={`absolute inset-x-4 top-16 bottom-20 flex justify-between items-center pointer-events-none ${isFull ? 'px-8' : 'px-1'}`}>
           
-          {/* Left Tape Dial: SPEED */}
-          <div className="flex items-center gap-1.5 bg-neutral-905/60 backdrop-blur-[2px] p-1.5 border border-neutral-800/60 rounded sm:p-2">
-            <div className="flex flex-col items-center min-w-[32px]">
-              <span className="text-[7px] sm:text-[8px] text-neutral-500 mb-0.5">SPEED</span>
-              <div className="text-sm sm:text-base font-extrabold text-[#00ffcc] tracking-tighter">
-                {horizontalSpeedKmh}
+          {/* Left Tape Dial: SPEED / AIRSPEED */}
+          <div className={`flex items-center gap-1.5 bg-neutral-905/60 backdrop-blur-[2px] p-1.5 border rounded sm:p-2 ${
+            isStalling ? 'border-red-500/80' : 'border-neutral-800/60'
+          }`}>
+            <div className="flex flex-col items-center min-w-[36px]">
+              <span className="text-[7px] sm:text-[8px] text-neutral-500 mb-0.5">{isFixedWing ? 'AIRSPD' : 'SPEED'}</span>
+              <div className={`text-sm sm:text-base font-extrabold tracking-tighter ${
+                isStalling ? 'text-red-400' : 'text-[#00ffcc]'
+              }`}>
+                {displaySpeedKmh}
               </div>
               <span className="text-[6px] sm:text-[8px] text-neutral-400 mt-0.5">km/h</span>
+              {isFixedWing && telemetry.aoaDeg !== undefined && isFull && (
+                <span className="text-[7px] text-neutral-400 mt-0.5">AOA {telemetry.aoaDeg.toFixed(0)}°</span>
+              )}
             </div>
             
             {isFull && (
               <div className="w-1.5 h-12 bg-neutral-800/80 rounded relative flex items-center justify-center">
                 <div 
-                  className="absolute w-3 h-0.5 bg-[#00ffcc]"
-                  style={{ bottom: `${Math.min(100, (horizontalSpeedKmh / 60) * 100)}%` }}
+                  className={`absolute w-3 h-0.5 ${isStalling ? 'bg-red-500' : 'bg-[#00ffcc]'}`}
+                  style={{ bottom: `${Math.min(100, (displaySpeedKmh / (isFixedWing ? 100 : 60)) * 100)}%` }}
                 />
               </div>
             )}
@@ -193,6 +209,11 @@ export const TelemetryHUD: React.FC<TelemetryHUDProps> = ({
 
         {/* Warning/Alert overlay area center */}
         <div className="flex flex-col gap-1 items-center justify-center w-full grow pointer-events-none mb-4 justify-end">
+          {isStalling && (
+            <div className="px-2 py-0.5 sm:px-3 sm:py-1 bg-red-950/90 text-red-400 border border-red-500 text-[9px] sm:text-xs font-bold rounded shadow-lg animate-pulse">
+              ⚠️ STALL WARNING — NOSE DOWN / ADD THROTTLE
+            </div>
+          )}
           {isBatteryLow && (
             <div className="px-2 py-0.5 sm:px-3 sm:py-1 bg-red-950/90 text-red-400 border border-red-500 text-[9px] sm:text-xs font-bold rounded shadow-lg animate-pulse">
               ⚠️ BATTERY MSG: LAND!

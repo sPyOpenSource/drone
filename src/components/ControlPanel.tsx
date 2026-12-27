@@ -4,8 +4,8 @@
  */
 
 import React from 'react';
-import { FlightMode, EnvironmentSettings, Mission } from '../types';
-import { Eye, Wind, Sun, Volume2, VolumeX, Moon, RotateCcw, Compass, User, Globe, Activity } from 'lucide-react';
+import { FlightMode, EnvironmentSettings, Mission, DronePreset } from '../types';
+import { Eye, Wind, Sun, Volume2, VolumeX, Moon, RotateCcw, Compass, User, Globe, Activity, Plane } from 'lucide-react';
 
 interface ControlPanelProps {
   mode: FlightMode;
@@ -16,8 +16,8 @@ interface ControlPanelProps {
   currentMissionId: string;
   setCurrentMissionId: (id: string) => void;
   onReset: () => void;
-  dronePreset: 'racer' | 'heavy';
-  setDronePreset: (preset: 'racer' | 'heavy') => void;
+  dronePreset: DronePreset;
+  setDronePreset: (preset: DronePreset) => void;
   bestScores: { [key: string]: number };
 }
 
@@ -151,7 +151,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
         {/* Drone Frame Weight Preset */}
         <div className="flex flex-col gap-2.5">
           <h3 className="text-xs font-bold text-neutral-400 font-mono tracking-wider flex items-center gap-1.5 uppercase">
-            ⚙️ 3. Airframe Mass Preset
+            <Plane className="w-3.5 h-3.5 text-[#00ffcc]" /> 3. Airframe Preset
           </h3>
           <div className="grid grid-cols-2 gap-2">
             <button
@@ -159,8 +159,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               onClick={() => setDronePreset('racer')}
               className={`p-2 border text-xs rounded-lg transition font-mono ${
                 dronePreset === 'racer'
-                  ? 'bg-neutral-905 border-[#00ffcc] text-white font-bold'
-                  : 'bg-neutral-950 border-neutral-905 text-neutral-500 hover:text-neutral-300'
+                  ? 'bg-neutral-900 border-[#00ffcc] text-white font-bold shadow-md shadow-[#00ffcc]/5'
+                  : 'bg-neutral-950 border-neutral-900 text-neutral-500 hover:text-neutral-300'
               }`}
             >
               🚀 FPV Racing (0.4kg)
@@ -170,13 +170,29 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               onClick={() => setDronePreset('heavy')}
               className={`p-2 border text-xs rounded-lg transition font-mono ${
                 dronePreset === 'heavy'
-                  ? 'bg-neutral-905 border-[#00ffcc] text-white font-bold'
-                  : 'bg-neutral-950 border-neutral-905 text-neutral-500 hover:text-neutral-300'
+                  ? 'bg-neutral-900 border-[#00ffcc] text-white font-bold shadow-md shadow-[#00ffcc]/5'
+                  : 'bg-neutral-950 border-neutral-900 text-neutral-500 hover:text-neutral-300'
               }`}
             >
               📦 Cargo Rig (1.8kg)
             </button>
+            <button
+              id="drone-preset-fixedwing"
+              onClick={() => setDronePreset('fixedwing')}
+              className={`col-span-2 p-2.5 border text-xs rounded-lg transition font-mono flex items-center justify-center gap-2 ${
+                dronePreset === 'fixedwing'
+                  ? 'bg-neutral-900 border-[#00ffcc] text-white font-bold shadow-md shadow-[#00ffcc]/5'
+                  : 'bg-neutral-950 border-neutral-900 text-neutral-500 hover:text-neutral-300'
+              }`}
+            >
+              <Plane className="w-3.5 h-3.5 text-[#00ffcc]" /> Fixed-Wing UAV (1.2kg · Aero Lift)
+            </button>
           </div>
+          {dronePreset === 'fixedwing' && (
+            <p className="text-[11px] text-neutral-300 leading-normal bg-neutral-900/50 p-2.5 rounded border border-[#00ffcc]/25 font-mono">
+              ✈️ Forward pusher-prop wing. Launches airborne at cruise speed! Bank left/right (◀/▶) for coordinated turns, keep airspeed above 33 km/h to avoid stalling.
+            </p>
+          )}
         </div>
 
         {/* Environmental Physics Box */}
@@ -278,11 +294,13 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
       <div className="p-5 border-t border-neutral-900 bg-neutral-950 flex flex-col gap-4">
         {/* Quick Instructions list */}
         <div className="text-[10px] text-neutral-400 font-mono flex flex-col gap-1 leading-normal bg-neutral-900/40 border border-neutral-900 p-2.5 rounded">
-          <div className="font-bold text-neutral-300 border-b border-neutral-900 pb-1 mb-1 tracking-wider uppercase">Controls Guide:</div>
-          <div className="flex justify-between"><span className="text-neutral-500">Throt Up/Down:</span> <span className="text-neutral-200">W / S</span></div>
-          <div className="flex justify-between"><span className="text-neutral-500">Yaw Left/Right:</span> <span className="text-neutral-200">A / D</span></div>
-          <div className="flex justify-between"><span className="text-neutral-500">Pitch Fwd/Back:</span> <span className="text-neutral-200">▲ / ▼</span></div>
-          <div className="flex justify-between"><span className="text-neutral-500">Roll (Right/Left):</span> <span className="text-neutral-200">◀ / ▶</span></div>
+          <div className="font-bold text-neutral-300 border-b border-neutral-900 pb-1 mb-1 tracking-wider uppercase">
+            {dronePreset === 'fixedwing' ? 'Fixed-Wing Controls:' : 'Controls Guide:'}
+          </div>
+          <div className="flex justify-between"><span className="text-neutral-500">{dronePreset === 'fixedwing' ? 'Airspeed Throttle:' : 'Throt Up/Down:'}</span> <span className="text-neutral-200">W / S</span></div>
+          <div className="flex justify-between"><span className="text-neutral-500">{dronePreset === 'fixedwing' ? 'Rudder Left/Right:' : 'Yaw Left/Right:'}</span> <span className="text-neutral-200">A / D</span></div>
+          <div className="flex justify-between"><span className="text-neutral-500">{dronePreset === 'fixedwing' ? 'Elevator Up/Down:' : 'Pitch Fwd/Back:'}</span> <span className="text-neutral-200">▲ / ▼</span></div>
+          <div className="flex justify-between"><span className="text-neutral-500">{dronePreset === 'fixedwing' ? 'Aileron Bank L/R:' : 'Roll (Right/Left):'}</span> <span className="text-neutral-200">◀ / ▶</span></div>
           <div className="flex justify-between border-t border-neutral-900 pt-1 mt-1"><span className="text-neutral-500">Attach/Latch winch Cargo:</span> <span className="text-[#00ffcc] font-bold">Spacebar</span></div>
           <div className="flex justify-between"><span className="text-neutral-500">Toggle Mute synth:</span> <span className="text-neutral-200">M</span></div>
           <div className="flex justify-between"><span className="text-neutral-500">Level Restart:</span> <span className="text-neutral-200">R</span></div>

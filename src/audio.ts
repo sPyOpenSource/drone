@@ -118,37 +118,68 @@ export class DroneAudioEngine {
     }
   }
 
-  update(throttle: number, motorOutputs: [number, number, number, number], speed: number) {
+  update(throttle: number, motorOutputs: [number, number, number, number], speed: number, isFixedWing = false) {
     if (!this.initialized || this.muted || !this.ctx) return;
 
     try {
       const time = this.ctx.currentTime;
 
-      // Base throttle sets motor sound speeds
-      for (let i = 0; i < 4; i++) {
-        const motorPower = motorOutputs[i]; // 0 to 1
-
-        // Motor primary osc (index i * 2)
-        const primaryOsc = this.motorOscs[i * 2];
-        const subOsc = this.motorOscs[i * 2 + 1];
-        const gainNode = this.motorGains[i];
-
+      if (isFixedWing) {
+        // Single sleek rear pusher prop whine + smoother harmonic drone
+        const primaryOsc = this.motorOscs[0];
+        const subOsc = this.motorOscs[1];
+        const gainNode = this.motorGains[0];
         if (primaryOsc && subOsc && gainNode) {
-          // Map power to pitch (from ~120Hz at zero throttle to ~480Hz at full throttle)
-          const targetFreq = 110 + motorPower * 350;
-          primaryOsc.frequency.setTargetAtTime(targetFreq, time, 0.08);
-          subOsc.frequency.setTargetAtTime(targetFreq * 0.5, time, 0.08);
+          const targetFreq = 180 + throttle * 520;
+          primaryOsc.frequency.setTargetAtTime(targetFreq, time, 0.09);
+          subOsc.frequency.setTargetAtTime(targetFreq * 0.5, time, 0.09);
+          gainNode.gain.setTargetAtTime(0.015 + throttle * 0.075, time, 0.06);
+        }
+        // Subtle second harmonic whine for high-RPM fixed-wing brushless sound
+        const harmOsc = this.motorOscs[2];
+        const harmSub = this.motorOscs[3];
+        const harmGain = this.motorGains[1];
+        if (harmOsc && harmSub && harmGain) {
+          const targetFreq = 360 + throttle * 1040;
+          harmOsc.frequency.setTargetAtTime(targetFreq, time, 0.09);
+          harmSub.frequency.setTargetAtTime(targetFreq * 0.75, time, 0.09);
+          harmGain.gain.setTargetAtTime(0.005 + throttle * 0.025, time, 0.06);
+        }
+        // Mute extra quad rotors 3 & 4
+        for (let i = 2; i < 4; i++) {
+          if (this.motorGains[i]) {
+            this.motorGains[i].gain.setTargetAtTime(0.0001, time, 0.08);
+          }
+        }
+      } else {
+        // Base throttle sets motor sound speeds for quadcopter
+        for (let i = 0; i < 4; i++) {
+          const motorPower = motorOutputs[i]; // 0 to 1
 
-          // Map power to rotor gain
-          // Make sure there is always a tiny, warm idle hum at 0 throttle
-          const targetGain = 0.015 + motorPower * 0.045;
-          gainNode.gain.setTargetAtTime(targetGain, time, 0.05);
+          // Motor primary osc (index i * 2)
+          const primaryOsc = this.motorOscs[i * 2];
+          const subOsc = this.motorOscs[i * 2 + 1];
+          const gainNode = this.motorGains[i];
+
+          if (primaryOsc && subOsc && gainNode) {
+            // Map power to pitch (from ~120Hz at zero throttle to ~480Hz at full throttle)
+            const targetFreq = 110 + motorPower * 350;
+            primaryOsc.frequency.setTargetAtTime(targetFreq, time, 0.08);
+            subOsc.frequency.setTargetAtTime(targetFreq * 0.5, time, 0.08);
+
+            // Map power to rotor gain
+            // Make sure there is always a tiny, warm idle hum at 0 throttle
+            const targetGain = 0.015 + motorPower * 0.045;
+            gainNode.gain.setTargetAtTime(targetGain, time, 0.05);
+          }
         }
       }
 
       // Modulate wind volume based on flight speed to sound like air rushing past frame
       if (this.windGain) {
-        const windTarget = Math.min(0.08, speed * 0.001);
+        const windTarget = isFixedWing
+          ? Math.min(0.14, speed * 0.0032)
+          : Math.min(0.08, speed * 0.001);
         this.windGain.gain.setTargetAtTime(windTarget, time, 0.15);
       }
     } catch (e) {

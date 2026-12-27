@@ -4,6 +4,7 @@
  */
 
 export type FlightMode = 'ANGLE' | 'ACRO' | 'ALTHOLD';
+export type DronePreset = 'racer' | 'heavy' | 'fixedwing';
 
 export interface Vector3 {
   x: number;
@@ -27,6 +28,9 @@ export interface Telemetry {
   currentDraw: number; // Amps
   flightTime: number;  // seconds
   signalStrength: number; // 0 to 100%
+  airspeed?: number; // m/s relative to wind (for fixed-wing)
+  isStalling?: boolean; // stall warning flag (for fixed-wing)
+  aoaDeg?: number; // angle of attack in degrees (for fixed-wing)
 }
 
 export interface EnvironmentSettings {

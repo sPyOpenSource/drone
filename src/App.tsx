@@ -6,7 +6,7 @@
 import { useState, useEffect } from 'react';
 import { ControlPanel } from './components/ControlPanel';
 import { FlightCanvas } from './components/FlightCanvas';
-import { Telemetry, FlightMode, EnvironmentSettings, Mission } from './types';
+import { Telemetry, FlightMode, EnvironmentSettings, Mission, DronePreset } from './types';
 import { Trophy, HelpCircle, User, ShieldAlert, Award, Play } from 'lucide-react';
 
 const MISSIONS: Mission[] = [
@@ -45,7 +45,7 @@ export default function App() {
     timeOfDay: 'SUNSET',
     audioVolume: 0.25,
   });
-  const [dronePreset, setDronePreset] = useState<'racer' | 'heavy'>('racer');
+  const [dronePreset, setDronePreset] = useState<DronePreset>('racer');
   const [currentMissionId, setCurrentMissionId] = useState<string>('FREE');
   const [resetTrigger, setResetTrigger] = useState<number>(0);
 

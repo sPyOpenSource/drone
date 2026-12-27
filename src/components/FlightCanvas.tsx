@@ -4,7 +4,7 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Telemetry, FlightMode, EnvironmentSettings, RingGate, CargoPackage, Vector3 } from '../types';
+import { Telemetry, FlightMode, EnvironmentSettings, RingGate, CargoPackage, Vector3, DronePreset } from '../types';
 import { droneAudio } from '../audio';
 import { Gamepad, HelpCircle, Magnet, RotateCcw, ShieldAlert, Sparkles, Navigation, Eye, Play, Pause, SkipBack, History, Download, Upload } from 'lucide-react';
 import { TelemetryHUD } from './TelemetryHUD';
@@ -51,7 +51,7 @@ export interface RecordedFrame {
 interface FlightCanvasProps {
   mode: FlightMode;
   environment: EnvironmentSettings;
-  dronePreset: 'racer' | 'heavy';
+  dronePreset: DronePreset;
   currentMissionId: string;
   onTelemetryUpdate: (telemetry: Telemetry) => void;
   onMissionStatusUpdate: (text: string, isSuccess: boolean, score: number) => void;
@@ -156,6 +156,36 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
     activeMotorV: [0, 0, 0, 0] as [number, number, number, number],
   });
 
+  // Fixed-wing aerodynamic telemetry refs & wingtip vortex trails
+  const airspeedRef = useRef<number>(0);
+  const isStallingRef = useRef<boolean>(false);
+  const aoaDegRef = useRef<number>(0);
+  const wingTrailLeft = useRef<Vector3[]>([]);
+  const wingTrailRight = useRef<Vector3[]>([]);
+
+  // Orthonormal body basis matching project3D (Forward F, Right R, Up U)
+  const getAircraftBasis = (pitch: number, roll: number, yaw: number) => {
+    const sY = Math.sin(yaw), cY = Math.cos(yaw);
+    const sP = Math.sin(pitch), cP = Math.cos(pitch);
+    const sR = Math.sin(roll), cR = Math.cos(roll);
+
+    const F: Vector3 = { x: -sY * cP, y: sP, z: cY * cP };
+    const R0: Vector3 = { x: cY, y: 0, z: sY };
+    const U0: Vector3 = { x: sY * sP, y: cP, z: -cY * sP };
+
+    const R: Vector3 = {
+      x: R0.x * cR + U0.x * sR,
+      y: R0.y * cR + U0.y * sR,
+      z: R0.z * cR + U0.z * sR,
+    };
+    const U: Vector3 = {
+      x: -R0.x * sR + U0.x * cR,
+      y: -R0.y * sR + U0.y * cR,
+      z: -R0.z * sR + U0.z * cR,
+    };
+    return { F, R, U };
+  };
+
   // Level Ring Gates - Racing Mode
   const levelGates = useRef<RingGate[]>([]);
   // Cargo Winch challenge state
@@ -181,19 +211,30 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
     timeElapsed.current = 0;
     setWinchStatus('IDLE');
 
-    // Default start positions
+    // Default start positions (Fixed-wing launches airborne at cruise speed)
+    const isFW = dronePreset === 'fixedwing';
+    wingTrailLeft.current = [];
+    wingTrailRight.current = [];
+    airspeedRef.current = isFW ? 17.5 : 0;
+    isStallingRef.current = false;
+    aoaDegRef.current = 0;
+
     droneState.current = {
       rx: 0,
-      ry: 0, // start slightly hovering
+      ry: isFW ? 14 : 0,
       rz: 0,
-      vx: 0, vy: 0, vz: 0,
+      vx: 0,
+      vy: 0,
+      vz: isFW ? 17.5 : 0,
       pitch: 0, roll: 0, yaw: 0,
       dpitch: 0, droll: 0, dyaw: 0,
-      throttle: 0,
+      throttle: isFW ? 0.55 : 0,
       battery: 100,
-      voltage: dronePreset === 'racer' ? 16.8 : 25.2, // 4S vs 6S battery
+      voltage: dronePreset === 'heavy' ? 25.2 : 16.8, // 4S for racer/fixed-wing, 6S for heavy
       tempC: 36,
-      activeMotorV: [0.35, 0.35, 0.35, 0.35],
+      activeMotorV: isFW
+        ? [0.55, 0.2, 0.02, 0.02]
+        : [0.35, 0.35, 0.35, 0.35],
     };
 
     // Initialize level rings for racing
@@ -224,6 +265,8 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
       onMissionStatusUpdate('GATE 1/6: FLY INTO THE GREEN GLOWING RING', false, 0);
     } else if (currentMissionId === 'CARGO') {
       onMissionStatusUpdate('WINCH MISSION: SECURE AND HOVER-IFT THE AMBER CRATE', false, 0);
+    } else if (isFW) {
+      onMissionStatusUpdate('FIXED-WING UAV LAUNCHED: BANK LEFT/RIGHT TO CARVE TURNS', false, 0);
     } else {
       onMissionStatusUpdate('FREE FLIGHT SANDBOX: PRACTICE ROTATIONAL STICK DRIFTS', false, 0);
     }
@@ -386,6 +429,9 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
         currentDraw: tele.throttle > 0.05 ? 12 + tele.throttle * 24 : 1.2,
         flightTime: timeElapsed.current,
         signalStrength: Math.max(0, Math.min(100, Math.round(100 - Math.sqrt(tele.rx*tele.rx + tele.rz*tele.rz) * 0.25))),
+        airspeed: dronePreset === 'fixedwing' ? airspeedRef.current : undefined,
+        isStalling: dronePreset === 'fixedwing' ? isStallingRef.current : false,
+        aoaDeg: dronePreset === 'fixedwing' ? aoaDegRef.current : undefined,
       });
 
       animationFrameId = requestAnimationFrame(loop);
@@ -479,7 +525,7 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
       // Update replayed motor hums & sounds dynamically
       const d = droneState.current;
       const droneSpeed = Math.sqrt(d.vx * d.vx + d.vy * d.vy + d.vz * d.vz);
-      droneAudio.update(d.throttle, d.activeMotorV, droneSpeed);
+      droneAudio.update(d.throttle, d.activeMotorV, droneSpeed, dronePreset === 'fixedwing');
       return;
     }
 
@@ -494,18 +540,21 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
     const d = droneState.current;
     const env = environment;
 
+    const isFW = dronePreset === 'fixedwing';
+
     // --- Mass properties depending on preset ---
-    const mass = dronePreset === 'racer' ? 0.45 : 1.8;
-    const maxThrust = dronePreset === 'racer' ? 14.5 : 36.0;
-    const rollRate = dronePreset === 'racer' ? 4.8 : 2.4;
-    const pitchRate = dronePreset === 'racer' ? 4.8 : 2.4;
-    const yawRate = dronePreset === 'racer' ? 3.0 : 1.5;
+    const mass = isFW ? 1.2 : dronePreset === 'racer' ? 0.45 : 1.8;
+    const maxThrust = isFW ? 19.0 : dronePreset === 'racer' ? 14.5 : 36.0;
+    const rollRate = isFW ? 3.2 : dronePreset === 'racer' ? 4.8 : 2.4;
+    const pitchRate = isFW ? 2.2 : dronePreset === 'racer' ? 4.8 : 2.4;
+    const yawRate = isFW ? 1.4 : dronePreset === 'racer' ? 3.0 : 1.5;
 
     // Add extra weight of cargo package if winch locked
     const activeMass = mass + (levelCargo.current.isAttached ? levelCargo.current.weight : 0);
 
     // --- Manage user battery discharge ---
-    d.battery = Math.max(0, d.battery - dt * (0.01 + d.throttle * 0.14));
+    const drainRate = isFW ? (0.008 + d.throttle * 0.085) : (0.01 + d.throttle * 0.14);
+    d.battery = Math.max(0, d.battery - dt * drainRate);
     if (d.battery <= 0.1) {
       d.throttle = Math.max(0, d.throttle - dt * 0.4); // loose engine combustion power
       droneAudio.toggleBatteryBeep(false);
@@ -523,10 +572,10 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
 
     // Left analog stick (throttle and yaw) & keyboards
     if (activeKeys.current['w'] || activeKeys.current['W']) {
-      throttleInput = Math.min(1.0, throttleInput + dt * 1.5);
+      throttleInput = Math.min(1.0, throttleInput + dt * (isFW ? 0.9 : 1.5));
     }
     if (activeKeys.current['s'] || activeKeys.current['S']) {
-      throttleInput = Math.max(0.0, throttleInput - dt * 1.5);
+      throttleInput = Math.max(0.0, throttleInput - dt * (isFW ? 0.9 : 1.5));
     }
 
     // Apply virtual joysticks if dragging
@@ -561,100 +610,256 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
       targetRollSpeed = -rollRate;
     }
 
+    // Altitude hold cruise throttle assist for fixed-wing when user isn't pressing W/S
+    if (isFW && mode === 'ALTHOLD' && !activeKeys.current['w'] && !activeKeys.current['W'] && !activeKeys.current['s'] && !activeKeys.current['S'] && !isDraggingLeft.current) {
+      const targetCruiseSpeed = 18.0;
+      const speedErr = targetCruiseSpeed - airspeedRef.current;
+      throttleInput = Math.max(0.15, Math.min(1.0, throttleInput + speedErr * 0.04 * dt));
+    }
+
     d.throttle = throttleInput;
 
-    // --- Gyroscope rate solvers & Autolevel triggers ---
-    if (mode === 'ANGLE' || mode === 'ALTHOLD') {
-      // In Angle/AltHold, stick controls target TILT angle (proportional limit, 35 degrees = ~0.6 rad)
-      const targetRoll = (targetRollSpeed / rollRate) * 0.65;
-      const targetPitch = (targetPitchSpeed / pitchRate) * 0.65;
-
-      // PID scale factor to return to level
-      d.roll += (targetRoll - d.roll) * dt * 8.5;
-      d.pitch += (targetPitch - d.pitch) * dt * 8.5;
-      d.yaw += targetYawSpeed * dt;
-    } else {
-      // ACRO mode: Direct stick rate rotation inputs (angular integration)
-      d.roll += targetRollSpeed * dt;
-      d.pitch += targetPitchSpeed * dt;
-      d.yaw += targetYawSpeed * dt;
-    }
-
-    // Altitude hold assist PID
-    let hoverCorrection = 0;
-    if (mode === 'ALTHOLD') {
-      // Auto-compute throttle output holding current speed near zero
-      const targetVy = 0;
-      // Hover baseline thrust is gravity force (activeMass * grab) plus correction
-      const gravityThrust = activeMass * env.gravity;
-      // proportional vertical speed damper
-      hoverCorrection = (targetVy - d.vy) * 20.0 + (gravityThrust);
-      // Keep hoverCorrection inside rotor hardware ranges
-      hoverCorrection = Math.max(0, Math.min(maxThrust, hoverCorrection));
-    }
-
-    // Calculate individual active throttle forces for dynamic sound humming
-    const baseThrustVal = mode === 'ALTHOLD' ? (hoverCorrection / maxThrust) : d.throttle;
-    d.activeMotorV = [
-      Math.max(0.02, Math.min(1.0, baseThrustVal + d.pitch * 0.15 - d.roll * 0.15)), // Front Left
-      Math.max(0.02, Math.min(1.0, baseThrustVal + d.pitch * 0.15 + d.roll * 0.15)), // Front Right
-      Math.max(0.02, Math.min(1.0, baseThrustVal - d.pitch * 0.15 - d.roll * 0.15)), // Back Left
-      Math.max(0.02, Math.min(1.0, baseThrustVal - d.pitch * 0.15 + d.roll * 0.15)), // Back Right
-    ];
-
-    // --- Propellor Thrust Matrix Equations ---
-    // Total thrust pushing out along local normal vector of the body frame
-    const appliedThrustForce = mode === 'ALTHOLD' ? hoverCorrection : (d.throttle * maxThrust);
-
-    // Thrust Direction rotators (Local vertical Z/Y rotated by yaw, pitch, and roll)
-    const sinY = Math.sin(d.yaw), cosY = Math.cos(d.yaw);
-    const sinP = Math.sin(d.pitch), cosP = Math.cos(d.pitch);
-    const sinR = Math.sin(d.roll), cosR = Math.cos(d.roll);
-
-    // Direction vector pointing normal (straight up) from drone's flat arms
-    const thrustX = sinR * cosY + cosR * sinP * sinY;
-    const thrustY = cosR * cosP;
-    const thrustZ = sinR * sinY - cosR * sinP * cosY;
-
-    // Linear components
-    let forceX = -appliedThrustForce * thrustX;
-    let forceY = appliedThrustForce * thrustY;
-    let forceZ = -appliedThrustForce * thrustZ;
-
-    // Air drag resistance (quadratic damping)
-    const dragCoeff = dronePreset === 'racer' ? 0.045 : 0.11;
-    forceX -= d.vx * Math.abs(d.vx) * dragCoeff;
-    forceY -= d.vy * Math.abs(d.vy) * dragCoeff;
-    forceZ -= d.vz * Math.abs(d.vz) * dragCoeff;
-
-    // --- Weather Wind vectors simulation ---
+    // --- Wind vector (shared by both quad and fixed-wing) ---
     const windRad = (env.windDirection * Math.PI) / 180;
-    const windForceMag = env.windSpeed * (dronePreset === 'racer' ? 0.08 : 0.15);
-    const windForceX = Math.cos(windRad) * windForceMag;
-    const windForceZ = Math.sin(windRad) * windForceMag;
-
-    // Wind gust frequency fluctuation
     const windVolatility = env.windGusts ? (1.0 + Math.sin(performance.now() * 0.002) * 0.4) : 1.0;
-    forceX += windForceX * windVolatility;
-    forceZ += windForceZ * windVolatility;
 
-    // Gravity pull downward
-    forceY -= activeMass * env.gravity;
+    if (isFW) {
+      // ================================================================
+      // FIXED-WING AERODYNAMIC FLIGHT MODEL
+      // ================================================================
+      const windVx = Math.cos(windRad) * env.windSpeed * 0.65 * windVolatility;
+      const windVz = Math.sin(windRad) * env.windSpeed * 0.65 * windVolatility;
 
-    // Accelerations (F = m a)
-    const ax = forceX / activeMass;
-    const ay = forceY / activeMass;
-    const az = forceZ / activeMass;
+      const airVx = d.vx - windVx;
+      const airVy = d.vy;
+      const airVz = d.vz - windVz;
+      const airspeed = Math.sqrt(airVx * airVx + airVy * airVy + airVz * airVz);
 
-    // Integrate linear velocities
-    d.vx += ax * dt;
-    d.vy += ay * dt;
-    d.vz += az * dt;
+      // Attitude control: FBW (ANGLE), AltHold (auto-level + climb damping), or ACRO (manual)
+      if (mode === 'ANGLE' || mode === 'ALTHOLD') {
+        const targetRoll = (targetRollSpeed / rollRate) * 0.95; // up to ~54° bank
+        let targetPitch = (targetPitchSpeed / pitchRate) * 0.55; // up to ~31° pitch
 
-    // Integrate spatial positions
-    d.rx += d.vx * dt;
-    d.ry += d.vy * dt;
-    d.rz += d.vz * dt;
+        if (mode === 'ALTHOLD' && Math.abs(targetPitchSpeed) < 0.01) {
+          // Gentle vertical speed stabilization toward level flight
+          targetPitch = Math.max(-0.35, Math.min(0.35, -d.vy * 0.085));
+        }
+
+        // Gentle nose-drop recovery if stalling so player regains airspeed smoothly
+        if (isStallingRef.current && targetPitch > -0.15) {
+          targetPitch = -0.22;
+        }
+
+        d.roll += (targetRoll - d.roll) * Math.min(1, dt * 6.0);
+        d.pitch += (targetPitch - d.pitch) * Math.min(1, dt * 4.5);
+
+        // Coordinated bank-to-turn yaw coupling (banking left = +roll => turns left = +yaw)
+        const bankTurnRate = Math.sin(d.roll) * (env.gravity / Math.max(9.0, airspeed)) * 1.15;
+        d.yaw += (targetYawSpeed + bankTurnRate) * dt;
+      } else {
+        // ACRO manual aerobatic rolls, loops, and rudder yaw
+        d.roll += targetRollSpeed * dt;
+        d.pitch += targetPitchSpeed * dt;
+        d.yaw += (targetYawSpeed + Math.sin(d.roll) * 0.35) * dt;
+      }
+
+      // Compute orthonormal aircraft body basis aligned with project3D camera
+      const { F, R, U } = getAircraftBasis(d.pitch, d.roll, d.yaw);
+
+      // Project relative air velocity onto body axes
+      const forwardAir = airVx * F.x + airVy * F.y + airVz * F.z;
+      const sideAir = airVx * R.x + airVy * R.y + airVz * R.z;
+      const upAir = airVx * U.x + airVy * U.y + airVz * U.z;
+
+      // Angle of Attack (alpha): positive when incoming airflow hits underside of wing
+      const alpha = Math.atan2(-upAir, Math.max(1.0, Math.abs(forwardAir)));
+      const aoaDeg = alpha * (180 / Math.PI);
+      const stallAngle = 0.30; // ~17.2 deg
+      const isStalling = forwardAir < 7.8 || Math.abs(alpha) > 0.33;
+
+      airspeedRef.current = Math.max(0, forwardAir);
+      aoaDegRef.current = aoaDeg;
+      isStallingRef.current = isStalling;
+
+      // Lift coefficient (linear slope up to stall, then smooth post-stall drop)
+      let cl: number;
+      if (Math.abs(alpha) <= stallAngle) {
+        cl = 0.38 + 4.1 * alpha;
+      } else {
+        const sign = alpha >= 0 ? 1 : -1;
+        const peakCl = 0.38 + 4.1 * stallAngle * sign;
+        const over = Math.min(0.6, Math.abs(alpha) - stallAngle);
+        cl = peakCl * Math.max(0.28, 1.0 - over * 1.6);
+      }
+
+      // Forces
+      const rhoS = 0.098; // tuned so level cruise @ ~17.5 m/s balances 1.2kg * 9.81
+      const vFwdSq = forwardAir > 0 ? forwardAir * forwardAir : 0;
+      const liftMag = rhoS * vFwdSq * cl;
+
+      // Rear pusher propeller thrust along body forward F
+      const thrustMag = d.throttle * maxThrust;
+
+      // Parasitic + induced aerodynamic drag opposing relative air velocity vector
+      const cd = 0.026 + 0.009 * cl * cl + (isStalling ? 0.055 : 0);
+      const dragMag = airspeed * airspeed * cd;
+      const invSpeed = airspeed > 0.01 ? 1 / airspeed : 0;
+
+      // Weathercock / vertical tail fin side-slip damping (resists lateral drifting)
+      const sideForceMag = -sideAir * Math.max(2.0, Math.abs(forwardAir) * 0.55);
+
+      // Sum all forces in world space
+      let forceX = F.x * thrustMag + U.x * liftMag + R.x * sideForceMag - airVx * invSpeed * dragMag;
+      let forceY = F.y * thrustMag + U.y * liftMag + R.y * sideForceMag - airVy * invSpeed * dragMag - activeMass * env.gravity;
+      let forceZ = F.z * thrustMag + U.z * liftMag + R.z * sideForceMag - airVz * invSpeed * dragMag;
+
+      // Weathercock pitch alignment gently guides velocity vector smoothly along nose when airborne
+      const weathercock = 1.6;
+      forceX += (F.x * forwardAir - airVx) * weathercock * (d.ry > 0.5 ? 1 : 0.3);
+      forceZ += (F.z * forwardAir - airVz) * weathercock * (d.ry > 0.5 ? 1 : 0.3);
+
+      // Single pusher prop telemetry output
+      d.activeMotorV = [
+        Math.max(0.02, Math.min(1.0, d.throttle)),
+        Math.max(0.02, Math.min(1.0, d.throttle * 0.35)),
+        0.02,
+        0.02,
+      ];
+
+      // Integrate velocity & position
+      d.vx += (forceX / activeMass) * dt;
+      d.vy += (forceY / activeMass) * dt;
+      d.vz += (forceZ / activeMass) * dt;
+
+      // Cap extreme speeds for numerical safety
+      const spd = Math.sqrt(d.vx * d.vx + d.vy * d.vy + d.vz * d.vz);
+      if (spd > 45) {
+        const sc = 45 / spd;
+        d.vx *= sc;
+        d.vy *= sc;
+        d.vz *= sc;
+      }
+
+      d.rx += d.vx * dt;
+      d.ry += d.vy * dt;
+      d.rz += d.vz * dt;
+
+      // Record wingtip vortex trails in world space when airborne
+      if (d.ry > 0.5 && airspeed > 10) {
+        const tipSpan = 2.6;
+        const tailBack = -0.7;
+        wingTrailLeft.current.push({
+          x: d.rx - R.x * tipSpan + F.x * tailBack,
+          y: d.ry - R.y * tipSpan + F.y * tailBack,
+          z: d.rz - R.z * tipSpan + F.z * tailBack,
+        });
+        wingTrailRight.current.push({
+          x: d.rx + R.x * tipSpan + F.x * tailBack,
+          y: d.ry + R.y * tipSpan + F.y * tailBack,
+          z: d.rz + R.z * tipSpan + F.z * tailBack,
+        });
+        const maxTrail = 38;
+        if (wingTrailLeft.current.length > maxTrail) wingTrailLeft.current.shift();
+        if (wingTrailRight.current.length > maxTrail) wingTrailRight.current.shift();
+      }
+    } else {
+      // ================================================================
+      // QUADCOPTER FLIGHT MODEL (Racer / Heavy Cargo)
+      // ================================================================
+      airspeedRef.current = 0;
+      isStallingRef.current = false;
+      aoaDegRef.current = 0;
+
+      // --- Gyroscope rate solvers & Autolevel triggers ---
+      if (mode === 'ANGLE' || mode === 'ALTHOLD') {
+        // In Angle/AltHold, stick controls target TILT angle (proportional limit, 35 degrees = ~0.6 rad)
+        const targetRoll = (targetRollSpeed / rollRate) * 0.65;
+        const targetPitch = (targetPitchSpeed / pitchRate) * 0.65;
+
+        // PID scale factor to return to level
+        d.roll += (targetRoll - d.roll) * dt * 8.5;
+        d.pitch += (targetPitch - d.pitch) * dt * 8.5;
+        d.yaw += targetYawSpeed * dt;
+      } else {
+        // ACRO mode: Direct stick rate rotation inputs (angular integration)
+        d.roll += targetRollSpeed * dt;
+        d.pitch += targetPitchSpeed * dt;
+        d.yaw += targetYawSpeed * dt;
+      }
+
+      // Altitude hold assist PID
+      let hoverCorrection = 0;
+      if (mode === 'ALTHOLD') {
+        // Auto-compute throttle output holding current speed near zero
+        const targetVy = 0;
+        // Hover baseline thrust is gravity force (activeMass * grab) plus correction
+        const gravityThrust = activeMass * env.gravity;
+        // proportional vertical speed damper
+        hoverCorrection = (targetVy - d.vy) * 20.0 + (gravityThrust);
+        // Keep hoverCorrection inside rotor hardware ranges
+        hoverCorrection = Math.max(0, Math.min(maxThrust, hoverCorrection));
+      }
+
+      // Calculate individual active throttle forces for dynamic sound humming
+      const baseThrustVal = mode === 'ALTHOLD' ? (hoverCorrection / maxThrust) : d.throttle;
+      d.activeMotorV = [
+        Math.max(0.02, Math.min(1.0, baseThrustVal + d.pitch * 0.15 - d.roll * 0.15)), // Front Left
+        Math.max(0.02, Math.min(1.0, baseThrustVal + d.pitch * 0.15 + d.roll * 0.15)), // Front Right
+        Math.max(0.02, Math.min(1.0, baseThrustVal - d.pitch * 0.15 - d.roll * 0.15)), // Back Left
+        Math.max(0.02, Math.min(1.0, baseThrustVal - d.pitch * 0.15 + d.roll * 0.15)), // Back Right
+      ];
+
+      // --- Propellor Thrust Matrix Equations ---
+      // Total thrust pushing out along local normal vector of the body frame
+      const appliedThrustForce = mode === 'ALTHOLD' ? hoverCorrection : (d.throttle * maxThrust);
+
+      // Thrust Direction rotators (Local vertical Z/Y rotated by yaw, pitch, and roll)
+      const sinY = Math.sin(d.yaw), cosY = Math.cos(d.yaw);
+      const sinP = Math.sin(d.pitch), cosP = Math.cos(d.pitch);
+      const sinR = Math.sin(d.roll), cosR = Math.cos(d.roll);
+
+      // Direction vector pointing normal (straight up) from drone's flat arms
+      const thrustX = sinR * cosY + cosR * sinP * sinY;
+      const thrustY = cosR * cosP;
+      const thrustZ = sinR * sinY - cosR * sinP * cosY;
+
+      // Linear components
+      let forceX = -appliedThrustForce * thrustX;
+      let forceY = appliedThrustForce * thrustY;
+      let forceZ = -appliedThrustForce * thrustZ;
+
+      // Air drag resistance (quadratic damping)
+      const dragCoeff = dronePreset === 'racer' ? 0.045 : 0.11;
+      forceX -= d.vx * Math.abs(d.vx) * dragCoeff;
+      forceY -= d.vy * Math.abs(d.vy) * dragCoeff;
+      forceZ -= d.vz * Math.abs(d.vz) * dragCoeff;
+
+      // --- Weather Wind vectors simulation ---
+      const windForceMag = env.windSpeed * (dronePreset === 'racer' ? 0.08 : 0.15);
+      const windForceX = Math.cos(windRad) * windForceMag;
+      const windForceZ = Math.sin(windRad) * windForceMag;
+
+      forceX += windForceX * windVolatility;
+      forceZ += windForceZ * windVolatility;
+
+      // Gravity pull downward
+      forceY -= activeMass * env.gravity;
+
+      // Accelerations (F = m a)
+      const ax = forceX / activeMass;
+      const ay = forceY / activeMass;
+      const az = forceZ / activeMass;
+
+      // Integrate linear velocities
+      d.vx += ax * dt;
+      d.vy += ay * dt;
+      d.vz += az * dt;
+
+      // Integrate spatial positions
+      d.rx += d.vx * dt;
+      d.ry += d.vy * dt;
+      d.rz += d.vz * dt;
+    }
 
     // --- Active Cargo winching mechanics (Spring dynamics) ---
     const cargo = levelCargo.current;
@@ -743,8 +948,8 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
     }
 
     // Sky ceiling limit
-    if (d.ry > 80) {
-      d.ry = 80;
+    if (d.ry > 120) {
+      d.ry = 120;
       d.vy = -1.0;
     }
 
@@ -825,7 +1030,7 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
 
     // Update synthetic sound pitch dynamically
     const droneSpeed = Math.sqrt(d.vx*d.vx + d.vy*d.vy + d.vz*d.vz);
-    droneAudio.update(d.throttle, d.activeMotorV, droneSpeed);
+    droneAudio.update(d.throttle, d.activeMotorV, droneSpeed, isFW);
 
     // --- Record flight telemetry data frame inside FDR buffer ---
     if (!isReplayModeRef.current) {
@@ -940,22 +1145,22 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
       let roll = d.roll;
 
       if (cameraView === 'CHASE') {
-        // In chase pursuit camera mode: position camera 10m back and 2.5m up relative to drone yaw heading
-        const camDistLimit = 9.0;
-        const camHeightAbove = 3.0;
+        // In chase pursuit camera mode: position camera back and slightly above behind aircraft heading
+        const camDistLimit = dronePreset === 'fixedwing' ? 11.5 : 9.0;
+        const camHeightAbove = dronePreset === 'fixedwing' ? 3.2 : 3.0;
 
-        // Rotate camera back based on drone yaw direction
-        const backX = -Math.sin(d.yaw) * camDistLimit;
+        // Forward horizontal heading matching project3D is (-sin(yaw), cos(yaw)), so back is (+sin(yaw), -cos(yaw))
+        const backX = Math.sin(d.yaw) * camDistLimit;
         const backZ = -Math.cos(d.yaw) * camDistLimit;
 
         camX = d.rx + backX;
         camY = d.ry + camHeightAbove;
         camZ = d.rz + backZ;
 
-        // Soft damping camera angles looking toward drone position
+        // Soft damping camera angles looking slightly down toward drone position
         yaw = d.yaw;
-        pitch = 0.18; // tilt slightly down to observe drone frame
-        roll = d.roll * 0.4; // follow rolls gently
+        pitch = -0.18;
+        roll = d.roll * (dronePreset === 'fixedwing' ? 0.35 : 0.4);
       } else if (cameraView === 'SPECTATOR') {
         // High static tripod tracker stationed slightly to the side of the launch area
         camX = 20;
@@ -967,15 +1172,15 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
         const dy = d.ry - camY;
         const dz = d.rz - camZ;
 
-        // Calculate yaw and pitch angles looking towards the drone
-        yaw = Math.atan2(dx, dz);
+        // Calculate yaw and pitch angles matching project3D looking towards the drone
+        yaw = -Math.atan2(dx, dz);
         const dist2D = Math.sqrt(dx * dx + dz * dz);
         pitch = Math.atan2(dy, dist2D);
         roll = 0; // maintain horizon level
       } else if (cameraView === 'ORBIT') {
         // Orbiting camera slowly rotating around the drone
         const orbitTime = performance.now() / 3000; // time-based angle
-        const orbitRadius = 9.0;
+        const orbitRadius = dronePreset === 'fixedwing' ? 11.0 : 9.0;
         
         camX = d.rx + Math.sin(orbitTime) * orbitRadius;
         camY = d.ry + 3.0;
@@ -986,8 +1191,8 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
         const dy = d.ry - camY;
         const dz = d.rz - camZ;
 
-        // Calculate yaw and pitch angles looking towards the drone
-        yaw = Math.atan2(dx, dz);
+        // Calculate yaw and pitch angles matching project3D looking towards the drone
+        yaw = -Math.atan2(dx, dz);
         const dist2D = Math.sqrt(dx * dx + dz * dz);
         pitch = Math.atan2(dy, dist2D);
         roll = 0; // level look
@@ -1319,67 +1524,214 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
       }
     });
 
-    // --- Draw Chase pursuit perspective drone frame silhouette ---
+    // --- Draw Chase pursuit perspective drone / fixed-wing frame ---
     if (cameraView !== 'FPV') {
-      const droneCenterP = project3D(d.rx, d.ry, d.rz);
-      if (droneCenterP.z > 0.2) {
-        const dS = getScreenCoord(droneCenterP);
-        const dScale = 0.55 * dS.scale;
+      if (dronePreset === 'fixedwing') {
+        // 1. Draw wingtip vortex contrails behind the wingtips
+        const drawTrail = (pts: Vector3[], colorBase: string) => {
+          if (pts.length < 2) return;
+          for (let i = 1; i < pts.length; i++) {
+            const p0 = project3D(pts[i - 1].x, pts[i - 1].y, pts[i - 1].z);
+            const p1 = project3D(pts[i].x, pts[i].y, pts[i].z);
+            if (p0.z > 0.3 && p1.z > 0.3) {
+              const s0 = getScreenCoord(p0);
+              const s1 = getScreenCoord(p1);
+              const alpha = (i / pts.length) * 0.45;
+              ctx.beginPath();
+              ctx.moveTo(s0.x, s0.y);
+              ctx.lineTo(s1.x, s1.y);
+              ctx.strokeStyle = `rgba(${colorBase}, ${alpha})`;
+              ctx.lineWidth = Math.max(1, (i / pts.length) * 2.2);
+              ctx.stroke();
+            }
+          }
+        };
+        drawTrail(wingTrailLeft.current, '239, 68, 68');
+        drawTrail(wingTrailRight.current, '16, 185, 129');
 
-        // Draw cross-frame carbon fiber rods (diagonal X shape)
-        ctx.strokeStyle = '#334155';
-        ctx.lineWidth = Math.max(2, dScale * 0.4);
+        // 2. Transform local aircraft coordinates into 3D world space and project
+        const { F, R, U } = getAircraftBasis(d.pitch, d.roll, d.yaw);
+        const toScreen = (lx: number, ly: number, lz: number) => {
+          const wx = d.rx + R.x * lx + U.x * ly + F.x * lz;
+          const wy = d.ry + R.y * lx + U.y * ly + F.y * lz;
+          const wz = d.rz + R.z * lx + U.z * ly + F.z * lz;
+          const p = project3D(wx, wy, wz);
+          if (p.z <= 0.25) return null;
+          return getScreenCoord(p);
+        };
 
-        ctx.beginPath();
-        // Arm 1: FL to BR
-        ctx.moveTo(dS.x - dScale * 4, dS.y - dScale * 2);
-        ctx.lineTo(dS.x + dScale * 4, dS.y + dScale * 2);
-        // Arm 2: FR to BL
-        ctx.moveTo(dS.x + dScale * 4, dS.y - dScale * 2);
-        ctx.lineTo(dS.x - dScale * 4, dS.y + dScale * 2);
-        ctx.stroke();
-
-        // Center fuselage avionics stack circle capsule
-        ctx.beginPath();
-        ctx.arc(dS.x, dS.y, Math.max(3, dScale * 1.5), 0, Math.PI * 2);
-        ctx.fillStyle = '#0f172a';
-        ctx.strokeStyle = '#00ffcc';
-        ctx.lineWidth = 1.5;
-        ctx.fill();
-        ctx.stroke();
-
-        // Draw four rotor motors (circles) and spinning propeller discs
-        const rotorsDir = [
-          { dx: -4, dy: -2 }, // Front Left
-          { dx: 4, dy: -2 },  // Front Right
-          { dx: -4, dy: 2 },  // Back Left
-          { dx: 4, dy: 2 },   // Back Right
-        ];
-
-        rotorsDir.forEach((r, rIdx) => {
-          const rX = dS.x + r.dx * dScale;
-          const rY = dS.y + r.dy * dScale;
-          const rRad = Math.max(1.5, dScale * 0.8);
-
-          // Motor hub core
+        const fillPoly = (pts: Array<[number, number, number]>, fill: string, stroke: string, lineWidth = 1.4) => {
+          const projected = pts.map(([x, y, z]) => toScreen(x, y, z));
+          if (projected.some((p) => p === null)) return;
           ctx.beginPath();
-          ctx.arc(rX, rY, rRad, 0, Math.PI * 2);
-          ctx.fillStyle = '#475569';
+          ctx.moveTo(projected[0]!.x, projected[0]!.y);
+          for (let i = 1; i < projected.length; i++) {
+            ctx.lineTo(projected[i]!.x, projected[i]!.y);
+          }
+          ctx.closePath();
+          ctx.fillStyle = fill;
           ctx.fill();
-
-          // Blades spin discs circles (opacity grows with throttle)
-          ctx.beginPath();
-          ctx.arc(rX, rY, rRad * 2.8, 0, Math.PI * 2);
-          ctx.strokeStyle = `rgba(0, 255, 204, ${0.1 + d.activeMotorV[rIdx] * 0.35})`;
-          ctx.lineWidth = 1;
+          ctx.strokeStyle = stroke;
+          ctx.lineWidth = lineWidth;
           ctx.stroke();
-        });
+        };
 
-        // Tail status LED glows (indicates orientation)
-        ctx.beginPath();
-        ctx.arc(dS.x, dS.y + dScale * 1.8, 3, 0, Math.PI * 2);
-        ctx.fillStyle = d.battery < 25 ? '#ef4444' : '#10b981';
-        ctx.fill();
+        // Main swept delta wings
+        fillPoly(
+          [[-0.35, 0.0, 0.9], [-2.65, 0.05, -0.55], [-2.35, 0.05, -1.05], [-0.35, 0.0, -0.55]],
+          'rgba(15, 23, 42, 0.92)',
+          '#00ffcc',
+          1.6
+        );
+        fillPoly(
+          [[0.35, 0.0, 0.9], [2.65, 0.05, -0.55], [2.35, 0.05, -1.05], [0.35, 0.0, -0.55]],
+          'rgba(15, 23, 42, 0.92)',
+          '#00ffcc',
+          1.6
+        );
+
+        // Swept winglets
+        fillPoly(
+          [[-2.62, 0.05, -0.55], [-2.62, 0.55, -0.95], [-2.35, 0.05, -1.05]],
+          'rgba(239, 68, 68, 0.75)',
+          '#fca5a5',
+          1.1
+        );
+        fillPoly(
+          [[2.62, 0.05, -0.55], [2.62, 0.55, -0.95], [2.35, 0.05, -1.05]],
+          'rgba(16, 185, 129, 0.75)',
+          '#6ee7b7',
+          1.1
+        );
+
+        // Central fuselage body
+        fillPoly(
+          [[0, 0.0, 2.0], [-0.42, 0.0, 0.65], [-0.32, 0.0, -1.45], [0.32, 0.0, -1.45], [0.42, 0.0, 0.65]],
+          '#0f172a',
+          '#38bdf8',
+          1.6
+        );
+
+        // Tinted FPV canopy dome
+        fillPoly(
+          [[0, 0.1, 1.35], [-0.22, 0.24, 0.45], [0, 0.28, -0.35], [0.22, 0.24, 0.45]],
+          'rgba(0, 255, 204, 0.28)',
+          '#00ffcc',
+          1.2
+        );
+
+        // Twin V-tail stabilizers
+        fillPoly(
+          [[-0.12, 0.02, -0.95], [-0.72, 0.62, -1.55], [-0.15, 0.02, -1.42]],
+          'rgba(30, 41, 59, 0.92)',
+          '#00ffcc',
+          1.2
+        );
+        fillPoly(
+          [[0.12, 0.02, -0.95], [0.72, 0.62, -1.55], [0.15, 0.02, -1.42]],
+          'rgba(30, 41, 59, 0.92)',
+          '#00ffcc',
+          1.2
+        );
+
+        // Spinning rear pusher propeller blur disc
+        const propS = toScreen(0, 0.05, -1.58);
+        if (propS) {
+          const propRad = Math.max(3, 0.62 * propS.scale);
+          ctx.beginPath();
+          ctx.arc(propS.x, propS.y, propRad, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(0, 255, 204, ${0.08 + d.throttle * 0.25})`;
+          ctx.fill();
+          ctx.strokeStyle = `rgba(0, 255, 204, ${0.25 + d.throttle * 0.65})`;
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+
+          // Rotating blade streak
+          const spinAng = (performance.now() * (0.015 + d.throttle * 0.045)) % (Math.PI * 2);
+          ctx.beginPath();
+          ctx.moveTo(propS.x - Math.cos(spinAng) * propRad, propS.y - Math.sin(spinAng) * propRad);
+          ctx.lineTo(propS.x + Math.cos(spinAng) * propRad, propS.y + Math.sin(spinAng) * propRad);
+          ctx.strokeStyle = '#e2e8f0';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+
+        // Port (red) and Starboard (green) navigation LEDs
+        const leftTip = toScreen(-2.62, 0.52, -0.95);
+        const rightTip = toScreen(2.62, 0.52, -0.95);
+        if (leftTip) {
+          ctx.beginPath();
+          ctx.arc(leftTip.x, leftTip.y, 3, 0, Math.PI * 2);
+          ctx.fillStyle = '#ef4444';
+          ctx.fill();
+        }
+        if (rightTip) {
+          ctx.beginPath();
+          ctx.arc(rightTip.x, rightTip.y, 3, 0, Math.PI * 2);
+          ctx.fillStyle = '#10b981';
+          ctx.fill();
+        }
+      } else {
+        const droneCenterP = project3D(d.rx, d.ry, d.rz);
+        if (droneCenterP.z > 0.2) {
+          const dS = getScreenCoord(droneCenterP);
+          const dScale = 0.55 * dS.scale;
+
+          // Draw cross-frame carbon fiber rods (diagonal X shape)
+          ctx.strokeStyle = '#334155';
+          ctx.lineWidth = Math.max(2, dScale * 0.4);
+
+          ctx.beginPath();
+          // Arm 1: FL to BR
+          ctx.moveTo(dS.x - dScale * 4, dS.y - dScale * 2);
+          ctx.lineTo(dS.x + dScale * 4, dS.y + dScale * 2);
+          // Arm 2: FR to BL
+          ctx.moveTo(dS.x + dScale * 4, dS.y - dScale * 2);
+          ctx.lineTo(dS.x - dScale * 4, dS.y + dScale * 2);
+          ctx.stroke();
+
+          // Center fuselage avionics stack circle capsule
+          ctx.beginPath();
+          ctx.arc(dS.x, dS.y, Math.max(3, dScale * 1.5), 0, Math.PI * 2);
+          ctx.fillStyle = '#0f172a';
+          ctx.strokeStyle = '#00ffcc';
+          ctx.lineWidth = 1.5;
+          ctx.fill();
+          ctx.stroke();
+
+          // Draw four rotor motors (circles) and spinning propeller discs
+          const rotorsDir = [
+            { dx: -4, dy: -2 }, // Front Left
+            { dx: 4, dy: -2 },  // Front Right
+            { dx: -4, dy: 2 },  // Back Left
+            { dx: 4, dy: 2 },   // Back Right
+          ];
+
+          rotorsDir.forEach((r, rIdx) => {
+            const rX = dS.x + r.dx * dScale;
+            const rY = dS.y + r.dy * dScale;
+            const rRad = Math.max(1.5, dScale * 0.8);
+
+            // Motor hub core
+            ctx.beginPath();
+            ctx.arc(rX, rY, rRad, 0, Math.PI * 2);
+            ctx.fillStyle = '#475569';
+            ctx.fill();
+
+            // Blades spin discs circles (opacity grows with throttle)
+            ctx.beginPath();
+            ctx.arc(rX, rY, rRad * 2.8, 0, Math.PI * 2);
+            ctx.strokeStyle = `rgba(0, 255, 204, ${0.1 + d.activeMotorV[rIdx] * 0.35})`;
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          });
+
+          // Tail status LED glows (indicates orientation)
+          ctx.beginPath();
+          ctx.arc(dS.x, dS.y + dScale * 1.8, 3, 0, Math.PI * 2);
+          ctx.fillStyle = d.battery < 25 ? '#ef4444' : '#10b981';
+          ctx.fill();
+        }
       }
     }
 
@@ -1641,6 +1993,7 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
         <TelemetryHUD
           telemetry={telemetry}
           mode={mode}
+          dronePreset={dronePreset}
           missionName={missionName}
           //missionStatusText={missionStatusText}
           isMissionSuccess={isMissionSuccess}
