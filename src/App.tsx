@@ -7,7 +7,7 @@ import { useState, useEffect } from 'react';
 import { ControlPanel } from './components/ControlPanel';
 import { FlightCanvas } from './components/FlightCanvas';
 import { Telemetry, FlightMode, EnvironmentSettings, Mission, DronePreset } from './types';
-import { Trophy, HelpCircle, User, ShieldAlert, Award, Play } from 'lucide-react';
+import { Trophy, HelpCircle, User, ShieldAlert, Award, Play, PanelLeftOpen } from 'lucide-react';
 
 const MISSIONS: Mission[] = [
   {
@@ -31,6 +31,13 @@ const MISSIONS: Mission[] = [
     difficulty: 'Expert',
     type: 'CARGO',
   },
+  {
+    id: 'RUNWAY',
+    name: 'Runway Takeoff & Landing',
+    description: 'Accelerate down the lit runway strip, climb through the departure gate, line up with the approach hoop, and touch down softly.',
+    difficulty: 'Intermediate',
+    type: 'RUNWAY',
+  },
 ];
 
 export default function App() {
@@ -48,6 +55,8 @@ export default function App() {
   const [dronePreset, setDronePreset] = useState<DronePreset>('racer');
   const [currentMissionId, setCurrentMissionId] = useState<string>('FREE');
   const [resetTrigger, setResetTrigger] = useState<number>(0);
+  const [isPanelOpen, setIsPanelOpen] = useState<boolean>(true);
+  const [invertPitch, setInvertPitch] = useState<boolean>(false);
 
   // Active OSD coordinates synced at 60Hz from Canvas loop
   const [telemetry, setTelemetry] = useState<Telemetry>({
@@ -118,27 +127,42 @@ export default function App() {
   return (
     <div id="app-root" className="flex h-screen w-screen bg-neutral-950 text-neutral-100 overflow-hidden font-sans">
       
-      {/* Dynamic left setting controller */}
-      <ControlPanel
-        mode={mode}
-        setMode={setMode}
-        environment={environment}
-        setEnvironment={setEnvironment}
-        missions={MISSIONS}
-        currentMissionId={currentMissionId}
-        setCurrentMissionId={(id) => {
-          setCurrentMissionId(id);
-          setIsMissionSuccess(false);
-          setScore(0);
-        }}
-        onReset={handleSimulationReset}
-        dronePreset={dronePreset}
-        setDronePreset={setDronePreset}
-        bestScores={bestScores}
-      />
+      {/* Dynamic left setting controller (collapsible for immersive flight) */}
+      {isPanelOpen && (
+        <ControlPanel
+          mode={mode}
+          setMode={setMode}
+          environment={environment}
+          setEnvironment={setEnvironment}
+          missions={MISSIONS}
+          currentMissionId={currentMissionId}
+          setCurrentMissionId={(id) => {
+            setCurrentMissionId(id);
+            setIsMissionSuccess(false);
+            setScore(0);
+          }}
+          onReset={handleSimulationReset}
+          dronePreset={dronePreset}
+          setDronePreset={setDronePreset}
+          bestScores={bestScores}
+          invertPitch={invertPitch}
+          setInvertPitch={setInvertPitch}
+          onCollapse={() => setIsPanelOpen(false)}
+        />
+      )}
 
       {/* Main viewports sandbox window */}
       <main className="flex-1 flex flex-col relative h-full overflow-hidden">
+        {!isPanelOpen && (
+          <button
+            id="expand-control-panel"
+            onClick={() => setIsPanelOpen(true)}
+            className="absolute top-4 left-4 z-40 p-2 bg-neutral-900/85 hover:bg-neutral-800 border border-neutral-700 rounded-lg text-neutral-200 shadow-lg transition flex items-center gap-1.5 text-xs font-mono font-bold"
+            title="Show Control Panel"
+          >
+            <PanelLeftOpen className="w-4 h-4 text-[#00ffcc]" /> MENU
+          </button>
+        )}
         
         <FlightCanvas
           mode={mode}
@@ -155,6 +179,8 @@ export default function App() {
           score={score}
           hasCargo={currentMissionId === 'CARGO' && telemetry.position.y > 0 && winchStatusTextSolver(currentMissionId, telemetry.position)}
           cargoDelivered={isMissionSuccess && currentMissionId === 'CARGO'}
+          invertPitch={invertPitch}
+          isPanelOpen={isPanelOpen}
         />
 
       </main>

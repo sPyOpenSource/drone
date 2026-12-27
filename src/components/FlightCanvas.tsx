@@ -63,6 +63,8 @@ interface FlightCanvasProps {
   score: number;
   hasCargo: boolean;
   cargoDelivered: boolean;
+  invertPitch?: boolean;
+  isPanelOpen?: boolean;
 }
 
 export const FlightCanvas: React.FC<FlightCanvasProps> = ({
@@ -80,6 +82,8 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
   score,
   hasCargo,
   cargoDelivered,
+  invertPitch = false,
+  isPanelOpen = true,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -129,6 +133,21 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
   // Winch connection status in UI
   const [winchStatus, setWinchStatus] = useState<'IDLE' | 'DEPLOYED' | 'LOCKED'>('IDLE');
 
+  // Non-blocking toast notification (replaces native browser alerts)
+  const [toast, setToast] = useState<{ msg: string; type: 'info' | 'success' | 'error' } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const showToast = (msg: string, type: 'info' | 'success' | 'error' = 'info') => {
+    setToast({ msg, type });
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
+  };
+
+  // Ref-mirror invertPitch so 60fps loop reads latest preference without resetting RAF
+  const invertPitchRef = useRef(invertPitch);
+  useEffect(() => {
+    invertPitchRef.current = invertPitch;
+  }, [invertPitch]);
+
   // Virtual Joystick inputs (for touch & dragging)
   const [leftStick, setLeftStick] = useState({ x: 0, y: 0 }); // Throttle (y), Yaw (x)
   const [rightStick, setRightStick] = useState({ x: 0, y: 0 }); // Roll (x), Pitch (y)
@@ -162,6 +181,80 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
   const aoaDegRef = useRef<number>(0);
   const wingTrailLeft = useRef<Vector3[]>([]);
   const wingTrailRight = useRef<Vector3[]>([]);
+
+  // Screen shake intensity (0..1) for forgiving ground impacts
+  const screenShakeRef = useRef<number>(0);
+
+  // Runway Takeoff & Landing mission progression
+  const runwayPhaseRef = useRef<'TAKEOFF' | 'APPROACH' | 'LANDING' | 'DONE'>('TAKEOFF');
+  const maxSinkOnTouchdownRef = useRef<number>(0);
+
+  // Gamepad / RC Controller support state
+  const [gamepadName, setGamepadName] = useState<string | null>(null);
+  const prevGamepadButtonsRef = useRef<boolean[]>([]);
+
+  // Deterministic 3D scenery objects initialized once
+  const starsRef = useRef<Array<{ az: number; el: number; size: number; phase: number }>>(
+    Array.from({ length: 110 }, (_, i) => ({
+      az: ((i * 137.508) % 360) * (Math.PI / 180),
+      el: 0.06 + ((i * 29) % 75) / 100,
+      size: 0.8 + ((i * 17) % 10) * 0.14,
+      phase: i * 0.73,
+    }))
+  );
+
+  const cloudsRef = useRef<Array<{ x: number; y: number; z: number; scale: number; puffs: Array<{ dx: number; dy: number; dz: number; r: number }> }>>(
+    Array.from({ length: 26 }, (_, i) => {
+      const ang = (i / 26) * Math.PI * 2 + (i % 3) * 0.25;
+      const dist = 80 + ((i * 89) % 440);
+      return {
+        x: Math.cos(ang) * dist,
+        y: 55 + ((i * 19) % 40),
+        z: Math.sin(ang) * dist,
+        scale: 1.2 + ((i * 13) % 7) * 0.18,
+        puffs: [
+          { dx: 0, dy: 0, dz: 0, r: 10.5 },
+          { dx: -8.5, dy: -1.4, dz: 2.2, r: 8.0 },
+          { dx: 9.0, dy: -1.1, dz: -2.0, r: 8.4 },
+          { dx: 2.8, dy: 3.1, dz: 1.6, r: 7.2 },
+        ],
+      };
+    })
+  );
+
+  const treesRef = useRef<Array<{ x: number; z: number; h: number; r: number }>>(
+    (() => {
+      const list: Array<{ x: number; z: number; h: number; r: number }> = [];
+      for (let i = 0; i < 80; i++) {
+        const ang = (i / 80) * Math.PI * 2 + (i % 5) * 0.08;
+        const rad = 42 + ((i * 83) % 455);
+        const x = Math.cos(ang) * rad;
+        const z = Math.sin(ang) * rad;
+        // Keep clear of runway corridor, cargo pads, and launch area
+        if (Math.abs(x) < 18 && z > -105 && z < 115) continue;
+        if (Math.hypot(x - 40, z - 15) < 14) continue;
+        if (Math.hypot(x + 30, z - 20) < 14) continue;
+        if (Math.hypot(x - 20, z + 10) < 14) continue;
+        list.push({ x, z, h: 7 + ((i * 7) % 8), r: 2.8 + ((i * 5) % 4) * 0.55 });
+      }
+      return list;
+    })()
+  );
+
+  const mountainRidgeRef = useRef<Array<{ ang: number; h: number }>>(
+    Array.from({ length: 56 }, (_, i) => ({
+      ang: (i / 56) * Math.PI * 2,
+      h: 42 + Math.abs(Math.sin(i * 0.72)) * 52 + Math.abs(Math.cos(i * 1.9)) * 34,
+    }))
+  );
+
+  const windDustRef = useRef<Array<{ x: number; y: number; z: number }>>(
+    Array.from({ length: 38 }, (_, i) => ({
+      x: ((i * 37) % 60) - 30,
+      y: 1 + ((i * 19) % 26),
+      z: ((i * 53) % 60) - 30,
+    }))
+  );
 
   // Orthonormal body basis matching project3D (Forward F, Right R, Up U)
   const getAircraftBasis = (pitch: number, roll: number, yaw: number) => {
@@ -211,29 +304,33 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
     timeElapsed.current = 0;
     setWinchStatus('IDLE');
 
-    // Default start positions (Fixed-wing launches airborne at cruise speed)
+    // Default start positions (Fixed-wing launches airborne at cruise speed, except RUNWAY mission starts on threshold)
     const isFW = dronePreset === 'fixedwing';
+    const isRunwayMission = currentMissionId === 'RUNWAY';
     wingTrailLeft.current = [];
     wingTrailRight.current = [];
-    airspeedRef.current = isFW ? 17.5 : 0;
+    screenShakeRef.current = 0;
+    runwayPhaseRef.current = 'TAKEOFF';
+    maxSinkOnTouchdownRef.current = 0;
+    airspeedRef.current = isFW && !isRunwayMission ? 17.5 : 0;
     isStallingRef.current = false;
     aoaDegRef.current = 0;
 
     droneState.current = {
       rx: 0,
-      ry: isFW ? 14 : 0,
-      rz: 0,
+      ry: isRunwayMission ? 0.25 : isFW ? 14 : 0,
+      rz: isRunwayMission ? -38 : 0,
       vx: 0,
       vy: 0,
-      vz: isFW ? 17.5 : 0,
+      vz: isFW && !isRunwayMission ? 17.5 : 0,
       pitch: 0, roll: 0, yaw: 0,
       dpitch: 0, droll: 0, dyaw: 0,
-      throttle: isFW ? 0.55 : 0,
+      throttle: isFW && !isRunwayMission ? 0.55 : 0,
       battery: 100,
       voltage: dronePreset === 'heavy' ? 25.2 : 16.8, // 4S for racer/fixed-wing, 6S for heavy
       tempC: 36,
       activeMotorV: isFW
-        ? [0.55, 0.2, 0.02, 0.02]
+        ? [isRunwayMission ? 0.05 : 0.55, 0.15, 0.02, 0.02]
         : [0.35, 0.35, 0.35, 0.35],
     };
 
@@ -265,6 +362,8 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
       onMissionStatusUpdate('GATE 1/6: FLY INTO THE GREEN GLOWING RING', false, 0);
     } else if (currentMissionId === 'CARGO') {
       onMissionStatusUpdate('WINCH MISSION: SECURE AND HOVER-IFT THE AMBER CRATE', false, 0);
+    } else if (isRunwayMission) {
+      onMissionStatusUpdate('RUNWAY 36: THROTTLE UP AND CLIMB THROUGH DEPARTURE GATE', false, 0);
     } else if (isFW) {
       onMissionStatusUpdate('FIXED-WING UAV LAUNCHED: BANK LEFT/RIGHT TO CARVE TURNS', false, 0);
     } else {
@@ -327,6 +426,22 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
       window.removeEventListener('keyup', handleKeyUp);
     };
   }, [dronePreset, currentMissionId]);
+
+  // Listen for USB Gamepad / RC Transmitter connect & disconnect events
+  useEffect(() => {
+    const syncGamepadLabel = () => {
+      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+      const active = Array.from(pads).find((p) => p && p.connected);
+      setGamepadName(active ? active.id.slice(0, 26) : null);
+    };
+    syncGamepadLabel();
+    window.addEventListener('gamepadconnected', syncGamepadLabel);
+    window.addEventListener('gamepaddisconnected', syncGamepadLabel);
+    return () => {
+      window.removeEventListener('gamepadconnected', syncGamepadLabel);
+      window.removeEventListener('gamepaddisconnected', syncGamepadLabel);
+    };
+  }, []);
 
   // Handle container resizing to update canvas resolution dynamically
   useEffect(() => {
@@ -428,7 +543,7 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
         batteryVoltage: tele.voltage,
         currentDraw: tele.throttle > 0.05 ? 12 + tele.throttle * 24 : 1.2,
         flightTime: timeElapsed.current,
-        signalStrength: Math.max(0, Math.min(100, Math.round(100 - Math.sqrt(tele.rx*tele.rx + tele.rz*tele.rz) * 0.25))),
+        signalStrength: Math.max(0, Math.min(100, Math.round(100 - Math.sqrt(tele.rx*tele.rx + tele.rz*tele.rz) * 0.11))),
         airspeed: dronePreset === 'fixedwing' ? airspeedRef.current : undefined,
         isStalling: dronePreset === 'fixedwing' ? isStallingRef.current : false,
         aoaDeg: dronePreset === 'fixedwing' ? aoaDegRef.current : undefined,
@@ -592,16 +707,17 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
     }
 
     // Right stick (Pitch & Roll)
+    const pitchSign = isFW && invertPitchRef.current ? -1 : 1;
     if (isDraggingRight.current) {
       targetRollSpeed = rightStick.x * rollRate;
-      targetPitchSpeed = rightStick.y * pitchRate;
+      targetPitchSpeed = rightStick.y * pitchRate * pitchSign;
     }
 
     if (activeKeys.current['ArrowUp']) {
-      targetPitchSpeed = pitchRate;
+      targetPitchSpeed = pitchRate * pitchSign;
     }
     if (activeKeys.current['ArrowDown']) {
-      targetPitchSpeed = -pitchRate;
+      targetPitchSpeed = -pitchRate * pitchSign;
     }
     if (activeKeys.current['ArrowLeft']) {
       targetRollSpeed = rollRate;
@@ -610,8 +726,43 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
       targetRollSpeed = -rollRate;
     }
 
-    // Altitude hold cruise throttle assist for fixed-wing when user isn't pressing W/S
-    if (isFW && mode === 'ALTHOLD' && !activeKeys.current['w'] && !activeKeys.current['W'] && !activeKeys.current['s'] && !activeKeys.current['S'] && !isDraggingLeft.current) {
+    // --- USB Gamepad / RC Transmitter polling (Mode 2) ---
+    if (navigator.getGamepads) {
+      const pads = navigator.getGamepads();
+      const pad = Array.from(pads).find((p) => p && p.connected);
+      if (pad) {
+        const dz = (v: number) => (Math.abs(v) < 0.06 ? 0 : v);
+        const axYaw = dz(pad.axes[0] ?? 0);
+        const axThr = dz(pad.axes[1] ?? 0);
+        const axRoll = dz(pad.axes[2] ?? 0);
+        const axPitch = dz(pad.axes[3] ?? 0);
+
+        if (axThr !== 0) throttleInput = Math.max(0, Math.min(1, throttleInput - axThr * dt * 1.1));
+        if (axYaw !== 0) targetYawSpeed = -axYaw * yawRate;
+        if (axRoll !== 0) targetRollSpeed = -axRoll * rollRate;
+        if (axPitch !== 0) targetPitchSpeed = -axPitch * pitchRate * pitchSign;
+
+        const prevBtns = prevGamepadButtonsRef.current;
+        const btnA = Boolean(pad.buttons[0]?.pressed);
+        const btnY = Boolean(pad.buttons[3]?.pressed);
+        const btnStart = Boolean(pad.buttons[9]?.pressed);
+
+        if (btnA && !prevBtns[0]) handleWinchAction();
+        if (btnY && !prevBtns[3]) {
+          setCameraView((prev) => {
+            if (prev === 'FPV') return 'CHASE';
+            if (prev === 'CHASE') return 'SPECTATOR';
+            if (prev === 'SPECTATOR') return 'ORBIT';
+            return 'FPV';
+          });
+        }
+        if (btnStart && !prevBtns[9]) initializeSimulation();
+        prevGamepadButtonsRef.current = [btnA, false, false, btnY, false, false, false, false, false, btnStart];
+      }
+    }
+
+    // Altitude hold cruise throttle assist for fixed-wing when user isn't pressing W/S (and airborne)
+    if (isFW && mode === 'ALTHOLD' && d.ry > 1.5 && !activeKeys.current['w'] && !activeKeys.current['W'] && !activeKeys.current['s'] && !activeKeys.current['S'] && !isDraggingLeft.current) {
       const targetCruiseSpeed = 18.0;
       const speedErr = targetCruiseSpeed - airspeedRef.current;
       throttleInput = Math.max(0.15, Math.min(1.0, throttleInput + speedErr * 0.04 * dt));
@@ -622,6 +773,36 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
     // --- Wind vector (shared by both quad and fixed-wing) ---
     const windRad = (env.windDirection * Math.PI) / 180;
     const windVolatility = env.windGusts ? (1.0 + Math.sin(performance.now() * 0.002) * 0.4) : 1.0;
+
+    // Smoothly decay impact screen shake
+    if (screenShakeRef.current > 0) {
+      screenShakeRef.current = Math.max(0, screenShakeRef.current - dt * 2.8);
+    }
+
+    // Drift clouds gently with live wind vector
+    const cloudDriftX = Math.cos(windRad) * env.windSpeed * 0.25 * dt;
+    const cloudDriftZ = Math.sin(windRad) * env.windSpeed * 0.25 * dt;
+    cloudsRef.current.forEach((c) => {
+      c.x += cloudDriftX;
+      c.z += cloudDriftZ;
+      if (c.x > 620) c.x -= 1240;
+      if (c.x < -620) c.x += 1240;
+      if (c.z > 620) c.z -= 1240;
+      if (c.z < -620) c.z += 1240;
+    });
+
+    // Drift atmospheric wind-dust particles inside a box around the aircraft
+    const dustVx = Math.cos(windRad) * (1.2 + env.windSpeed * 1.1);
+    const dustVz = Math.sin(windRad) * (1.2 + env.windSpeed * 1.1);
+    windDustRef.current.forEach((pt) => {
+      pt.x += dustVx * dt;
+      pt.z += dustVz * dt;
+      if (pt.x - d.rx > 30) pt.x -= 60;
+      if (pt.x - d.rx < -30) pt.x += 60;
+      if (pt.z - d.rz > 30) pt.z -= 60;
+      if (pt.z - d.rz < -30) pt.z += 60;
+      if (pt.y < 0.8) pt.y = 24;
+    });
 
     if (isFW) {
       // ================================================================
@@ -925,26 +1106,36 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
       }
     }
 
-    // --- Boundary collisions & Rotor damage tests ---
-    // Collision floor
+    // --- Forgiving Ground Collision with Subtle Impact Shake ---
     if (d.ry < 0.25) {
+      const impactV = Math.abs(d.vy);
       d.ry = 0.25;
-      const verticalLandingImpact = Math.abs(d.vy);
-      const horizontalTumbleImpact = Math.sqrt(d.vx*d.vx + d.vz*d.vz);
 
-      // Safe landing requirements (tilt < 15 degrees, speeds < 3.0 m/s)
-      const isAngleFlat = Math.abs(d.pitch) < 0.3 && Math.abs(d.roll) < 0.3;
-      if (verticalLandingImpact < 3.2 && horizontalTumbleImpact < 3.6 && isAngleFlat) {
-        // Safe horizontal dampening friction
-        d.vy = 0;
-        d.vx *= 0.85;
-        d.vz *= 0.85;
-        d.pitch *= 0.8;
-        d.roll *= 0.8;
-      } else {
-        // Catastrophic crash
-        //triggerDroneCrash('GROUND COLLISION IMPACT');
+      // Record hardest sink rate during runway landing rollout
+      if (currentMissionId === 'RUNWAY' && runwayPhaseRef.current === 'LANDING' && impactV > maxSinkOnTouchdownRef.current) {
+        maxSinkOnTouchdownRef.current = impactV;
       }
+
+      if (impactV > 1.8) {
+        const shakeAmt = Math.min(1.0, impactV / 11.0);
+        screenShakeRef.current = Math.max(screenShakeRef.current, shakeAmt);
+        droneAudio.playTouchdown(shakeAmt);
+      }
+
+      // Cushion bounce on hard drops, otherwise settle onto wheels/skids
+      d.vy = impactV > 4.6 ? impactV * 0.24 : 0;
+
+      // On asphalt runway, fixed-wing rolls smoothly with low friction; grass slows faster
+      const onRunway = Math.abs(d.rx) <= 7.2 && d.rz >= -46 && d.rz <= 96;
+      const friction = isFW
+        ? (onRunway ? 0.992 : 0.965)
+        : (onRunway ? 0.88 : 0.82);
+
+      d.vx *= friction;
+      d.vz *= friction;
+      // Gently level pitch and roll when touching down
+      d.pitch += (0 - d.pitch) * Math.min(1, dt * 6.5);
+      d.roll += (0 - d.roll) * Math.min(1, dt * 7.5);
     }
 
     // Sky ceiling limit
@@ -953,8 +1144,8 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
       d.vy = -1.0;
     }
 
-    // Boundary perimeter outer ring fence
-    const mapBounds = 160;
+    // Boundary perimeter outer ring fence (1.2km x 1.2km flying area)
+    const mapBounds = 600;
     if (Math.abs(d.rx) > mapBounds || Math.abs(d.rz) > mapBounds) {
       triggerDroneCrash('SIGNAL LOST / OUT OF ARENA BOUNDS');
     }
@@ -985,6 +1176,38 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
             // Completed all rings!
             onMissionStatusUpdate('ALL RACING RINGS COMPLETED IN GOLD TIME!', true, scores.current);
           }
+        }
+      }
+    }
+
+    // --- Runway Takeoff & Landing Mission progression ---
+    if (currentMissionId === 'RUNWAY') {
+      const groundSpeed = Math.hypot(d.vx, d.vz);
+      if (runwayPhaseRef.current === 'TAKEOFF') {
+        const depDist = Math.hypot(d.rx - 0, d.ry - 13, d.rz - 88);
+        if (depDist < 12.5) {
+          runwayPhaseRef.current = 'APPROACH';
+          scores.current += 400;
+          droneAudio.playGatePass();
+          onMissionStatusUpdate('DEPARTURE CLEARED! BANK AROUND TO FINAL APPROACH HOOP', false, scores.current);
+        }
+      } else if (runwayPhaseRef.current === 'APPROACH') {
+        const appDist = Math.hypot(d.rx - 0, d.ry - 11, d.rz - (-85));
+        if (appDist < 14.5) {
+          runwayPhaseRef.current = 'LANDING';
+          maxSinkOnTouchdownRef.current = 0;
+          scores.current += 500;
+          droneAudio.playGatePass();
+          onMissionStatusUpdate('ON FINAL! TOUCH DOWN ON RUNWAY 36 AND ROLL TO A STOP', false, scores.current);
+        }
+      } else if (runwayPhaseRef.current === 'LANDING') {
+        const onRunway = Math.abs(d.rx) <= 7.0 && d.rz >= -45 && d.rz <= 95;
+        if (onRunway && d.ry < 0.7 && groundSpeed < 4.5 && d.throttle < 0.2) {
+          runwayPhaseRef.current = 'DONE';
+          const smoothnessBonus = Math.max(200, Math.round(1100 - maxSinkOnTouchdownRef.current * 140));
+          scores.current += smoothnessBonus;
+          droneAudio.playGatePass();
+          onMissionStatusUpdate(`SMOOTH LANDING! BONUS +${smoothnessBonus} PTS — MISSION COMPLETE!`, true, scores.current);
         }
       }
     }
@@ -1117,21 +1340,32 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
       }
       ctx.clip();
 
-      // Clear with selected Time of Day background inside the clipped eye view
-      let timeColorStart = '#0b0c10';
-      let timeColorEnd = '#1f2833';
+      // Clear with selected Time of Day sky dome gradient
+      let timeColorStart = '#060a14';
+      let timeColorMid = '#0f1c2e';
+      let timeColorEnd = '#1c2b3a';
+      let horizonFogColor = 'rgba(20, 32, 48, 0.55)';
+      let groundBaseColor = '#0c1614';
 
       if (environment.timeOfDay === 'DAY') {
-        timeColorStart = '#2b5876';
-        timeColorEnd = '#4e4376'; // Beautiful corporate day sky
+        timeColorStart = '#1b5f9e';
+        timeColorMid = '#4fa1db';
+        timeColorEnd = '#bfe3f7';
+        horizonFogColor = 'rgba(198, 228, 246, 0.58)';
+        groundBaseColor = '#2d4a36';
       } else if (environment.timeOfDay === 'SUNSET') {
-        timeColorStart = '#4a2c5a';
-        timeColorEnd = '#bf5e34'; // Orange sunset skyline
+        timeColorStart = '#241b48';
+        timeColorMid = '#7d3a62';
+        timeColorEnd = '#e07a3d';
+        horizonFogColor = 'rgba(224, 126, 70, 0.45)';
+        groundBaseColor = '#2b2421';
       }
 
       const skyGrad = ctx.createLinearGradient(0, 0, 0, height);
       skyGrad.addColorStop(0, timeColorStart);
-      skyGrad.addColorStop(1, timeColorEnd);
+      skyGrad.addColorStop(0.45, timeColorMid);
+      skyGrad.addColorStop(0.65, timeColorEnd);
+      skyGrad.addColorStop(1, groundBaseColor);
       ctx.fillStyle = skyGrad;
       ctx.fillRect(0, 0, width, height);
 
@@ -1259,75 +1493,548 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
         };
       };
 
-    // Grid details limits
-    const gridStart = -150;
-    const gridEnd = 150;
-    const gridSpacing = 15;
+      // Subtle camera shake offset on forgiving ground bumps
+      if (screenShakeRef.current > 0.01) {
+        const mag = screenShakeRef.current * 9;
+        ctx.translate(
+          (Math.sin(performance.now() * 0.09) + (Math.random() - 0.5)) * mag * 0.6,
+          (Math.cos(performance.now() * 0.11) + (Math.random() - 0.5)) * mag * 0.6
+        );
+      }
 
-    // Draw Ground 3D Grid Plane (wireframe mesh lines)
-    ctx.strokeStyle = environment.timeOfDay === 'NIGHT' ? 'rgba(0, 255, 200, 0.12)' : 'rgba(255, 255, 255, 0.15)';
-    ctx.lineWidth = 1;
+      // Near-plane polygon clipper so large ground/runway quads never warp when passing overhead
+      const clipAndFillPoly3D = (
+        pts: Array<[number, number, number]>,
+        fillStyle: string,
+        strokeStyle?: string,
+        lineWidth = 1
+      ) => {
+        const nearZ = 0.45;
+        const camPts = pts.map(([x, y, z]) => project3D(x, y, z));
+        const clipped: Array<{ x: number; y: number; z: number }> = [];
 
-    // Draw lines along X axis
-    for (let xLim = gridStart; xLim <= gridEnd; xLim += gridSpacing) {
-      ctx.beginPath();
-      let first = true;
-      for (let zLim = gridStart; zLim <= gridEnd; zLim += 5) {
-        const p = project3D(xLim, 0, zLim);
-        if (p.z > 0.5) {
-          const sc = getScreenCoord(p);
-          if (first) {
-            ctx.moveTo(sc.x, sc.y);
-            first = false;
-          } else {
-            ctx.lineTo(sc.x, sc.y);
+        for (let i = 0; i < camPts.length; i++) {
+          const cur = camPts[i];
+          const prev = camPts[(i + camPts.length - 1) % camPts.length];
+          const curIn = cur.z >= nearZ;
+          const prevIn = prev.z >= nearZ;
+
+          if (curIn) {
+            if (!prevIn) {
+              const t = (nearZ - prev.z) / (cur.z - prev.z);
+              clipped.push({
+                x: prev.x + (cur.x - prev.x) * t,
+                y: prev.y + (cur.y - prev.y) * t,
+                z: nearZ,
+              });
+            }
+            clipped.push(cur);
+          } else if (prevIn) {
+            const t = (nearZ - prev.z) / (cur.z - prev.z);
+            clipped.push({
+              x: prev.x + (cur.x - prev.x) * t,
+              y: prev.y + (cur.y - prev.y) * t,
+              z: nearZ,
+            });
+          }
+        }
+
+        if (clipped.length < 3) return;
+        const scr = clipped.map((p) => getScreenCoord(p));
+        ctx.beginPath();
+        ctx.moveTo(scr[0].x, scr[0].y);
+        for (let i = 1; i < scr.length; i++) {
+          ctx.lineTo(scr[i].x, scr[i].y);
+        }
+        ctx.closePath();
+        ctx.fillStyle = fillStyle;
+        ctx.fill();
+        if (strokeStyle) {
+          ctx.strokeStyle = strokeStyle;
+          ctx.lineWidth = lineWidth;
+          ctx.stroke();
+        }
+      };
+
+      // --- 1. Celestial bodies (Stars / Moon / Sun with atmospheric glow) ---
+      const nowSec = performance.now() * 0.001;
+      if (environment.timeOfDay === 'NIGHT') {
+        starsRef.current.forEach((st) => {
+          const sx = camX + Math.sin(st.az) * Math.cos(st.el) * 860;
+          const sy = camY + Math.sin(st.el) * 860;
+          const sz = camZ + Math.cos(st.az) * Math.cos(st.el) * 860;
+          const p = project3D(sx, sy, sz);
+          if (p.z > 1) {
+            const sc = getScreenCoord(p);
+            const twinkle = 0.5 + 0.5 * Math.sin(nowSec * 2.2 + st.phase);
+            ctx.fillStyle = `rgba(226, 232, 240, ${0.35 + twinkle * 0.55})`;
+            ctx.fillRect(sc.x, sc.y, st.size, st.size);
+          }
+        });
+      }
+
+      const sunEl = environment.timeOfDay === 'DAY' ? 0.52 : environment.timeOfDay === 'SUNSET' ? 0.14 : 0.36;
+      const sunAz = environment.timeOfDay === 'NIGHT' ? 0.55 : -0.35;
+      const celP = project3D(
+        camX + Math.sin(sunAz) * Math.cos(sunEl) * 820,
+        camY + Math.sin(sunEl) * 820,
+        camZ + Math.cos(sunAz) * Math.cos(sunEl) * 820
+      );
+      if (celP.z > 1) {
+        const celS = getScreenCoord(celP);
+        const haloR = environment.timeOfDay === 'SUNSET' ? 95 : environment.timeOfDay === 'DAY' ? 75 : 44;
+        const grad = ctx.createRadialGradient(celS.x, celS.y, 4, celS.x, celS.y, haloR);
+        if (environment.timeOfDay === 'DAY') {
+          grad.addColorStop(0, 'rgba(255, 250, 220, 0.98)');
+          grad.addColorStop(0.28, 'rgba(255, 238, 175, 0.55)');
+          grad.addColorStop(1, 'rgba(255, 238, 175, 0)');
+        } else if (environment.timeOfDay === 'SUNSET') {
+          grad.addColorStop(0, 'rgba(255, 225, 165, 0.95)');
+          grad.addColorStop(0.32, 'rgba(251, 146, 60, 0.55)');
+          grad.addColorStop(1, 'rgba(249, 115, 22, 0)');
+        } else {
+          grad.addColorStop(0, 'rgba(226, 232, 240, 0.9)');
+          grad.addColorStop(0.35, 'rgba(148, 163, 184, 0.35)');
+          grad.addColorStop(1, 'rgba(148, 163, 184, 0)');
+        }
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(celS.x, celS.y, haloR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // --- 2. 360° Distant Mountain Ridge Silhouette ---
+      const ridgeColor =
+        environment.timeOfDay === 'DAY'
+          ? 'rgba(54, 88, 108, 0.55)'
+          : environment.timeOfDay === 'SUNSET'
+            ? 'rgba(68, 38, 66, 0.72)'
+            : 'rgba(10, 18, 32, 0.85)';
+      const ridge = mountainRidgeRef.current;
+      const ridgeDist = 760;
+      for (let i = 0; i < ridge.length; i++) {
+        const a0 = ridge[i].ang;
+        const a1 = ridge[(i + 1) % ridge.length].ang;
+        const h0 = ridge[i].h;
+        const h1 = ridge[(i + 1) % ridge.length].h;
+        clipAndFillPoly3D(
+          [
+            [Math.cos(a0) * ridgeDist, 0, Math.sin(a0) * ridgeDist],
+            [Math.cos(a0) * ridgeDist, h0, Math.sin(a0) * ridgeDist],
+            [Math.cos(a1) * ridgeDist, h1, Math.sin(a1) * ridgeDist],
+            [Math.cos(a1) * ridgeDist, 0, Math.sin(a1) * ridgeDist],
+          ],
+          ridgeColor
+        );
+      }
+
+      // --- 3. Filled Ground Base Plane & Horizon Fog Band ---
+      clipAndFillPoly3D(
+        [[-720, -0.02, -720], [720, -0.02, -720], [720, -0.02, 720], [-720, -0.02, 720]],
+        groundBaseColor
+      );
+
+      // Subtle horizon atmospheric haze
+      const fogY = height * 0.5 + pitch * 360;
+      const fogBandH = 70 + environment.fogDensity * 90;
+      const fogGrad = ctx.createLinearGradient(0, fogY - fogBandH, 0, fogY + fogBandH * 0.6);
+      fogGrad.addColorStop(0, 'rgba(0,0,0,0)');
+      fogGrad.addColorStop(0.55, horizonFogColor);
+      fogGrad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = fogGrad;
+      ctx.fillRect(0, Math.max(0, fogY - fogBandH), width, fogBandH * 1.6);
+
+      // --- 4. 3D Drifting Cloud Layer ---
+      const cloudFill =
+        environment.timeOfDay === 'DAY'
+          ? 'rgba(255, 255, 255, 0.55)'
+          : environment.timeOfDay === 'SUNSET'
+            ? 'rgba(255, 198, 165, 0.36)'
+            : 'rgba(148, 163, 184, 0.14)';
+      cloudsRef.current.forEach((cloud) => {
+        cloud.puffs.forEach((pf) => {
+          const p = project3D(
+            cloud.x + pf.dx * cloud.scale,
+            cloud.y + pf.dy * cloud.scale,
+            cloud.z + pf.dz * cloud.scale
+          );
+          if (p.z > 2 && p.z < 720) {
+            const sc = getScreenCoord(p);
+            const r = Math.min(120, pf.r * cloud.scale * sc.scale);
+            if (r > 2) {
+              ctx.beginPath();
+              ctx.ellipse(sc.x, sc.y, r * 1.35, r * 0.7, 0, 0, Math.PI * 2);
+              ctx.fillStyle = cloudFill;
+              ctx.fill();
+            }
+          }
+        });
+      });
+
+      // --- 5. Ground 3D Grid Plane (crisp spatial speed reference across 1.2km valley) ---
+      const gridStart = -600;
+      const gridEnd = 600;
+      const gridSpacing = 30;
+
+      ctx.strokeStyle =
+        environment.timeOfDay === 'NIGHT'
+          ? 'rgba(0, 255, 200, 0.11)'
+          : environment.timeOfDay === 'DAY'
+            ? 'rgba(255, 255, 255, 0.14)'
+            : 'rgba(255, 230, 200, 0.12)';
+      ctx.lineWidth = 1;
+
+      for (let xLim = gridStart; xLim <= gridEnd; xLim += gridSpacing) {
+        ctx.beginPath();
+        let first = true;
+        for (let zLim = gridStart; zLim <= gridEnd; zLim += 40) {
+          const p = project3D(xLim, 0, zLim);
+          if (p.z > 0.5) {
+            const sc = getScreenCoord(p);
+            if (first) {
+              ctx.moveTo(sc.x, sc.y);
+              first = false;
+            } else {
+              ctx.lineTo(sc.x, sc.y);
+            }
+          }
+        }
+        ctx.stroke();
+      }
+
+      for (let zLim = gridStart; zLim <= gridEnd; zLim += gridSpacing) {
+        ctx.beginPath();
+        let first = true;
+        for (let xLim = gridStart; xLim <= gridEnd; xLim += 40) {
+          const p = project3D(xLim, 0, zLim);
+          if (p.z > 0.5) {
+            const sc = getScreenCoord(p);
+            if (first) {
+              ctx.moveTo(sc.x, sc.y);
+              first = false;
+            } else {
+              ctx.lineTo(sc.x, sc.y);
+            }
+          }
+        }
+        ctx.stroke();
+      }
+
+      // --- 6. 3D Asphalt Runway Strip (Takeoff & Landing Zone) ---
+      // Airfield grass shoulder
+      clipAndFillPoly3D(
+        [[-14, 0.01, -52], [14, 0.01, -52], [14, 0.01, 102], [-14, 0.01, 102]],
+        environment.timeOfDay === 'DAY' ? 'rgba(56, 98, 62, 0.85)' : environment.timeOfDay === 'SUNSET' ? 'rgba(54, 52, 42, 0.8)' : 'rgba(14, 28, 24, 0.85)'
+      );
+      // Main asphalt deck (x in [-7, 7], z in [-45, 95])
+      clipAndFillPoly3D(
+        [[-7, 0.02, -45], [7, 0.02, -45], [7, 0.02, 95], [-7, 0.02, 95]],
+        environment.timeOfDay === 'DAY' ? '#2c343d' : '#181e26',
+        'rgba(226, 232, 240, 0.45)',
+        1.2
+      );
+      // Crisp white side edge lines
+      clipAndFillPoly3D([[-6.4, 0.03, -44.5], [-6.0, 0.03, -44.5], [-6.0, 0.03, 94.5], [-6.4, 0.03, 94.5]], 'rgba(241, 245, 249, 0.72)');
+      clipAndFillPoly3D([[6.0, 0.03, -44.5], [6.4, 0.03, -44.5], [6.4, 0.03, 94.5], [6.0, 0.03, 94.5]], 'rgba(241, 245, 249, 0.72)');
+      // Threshold "piano key" stripes at both ends
+      for (const tz of [-42, 90]) {
+        for (let k = -5; k <= 5; k += 2) {
+          clipAndFillPoly3D(
+            [[k - 0.5, 0.035, tz], [k + 0.5, 0.035, tz], [k + 0.5, 0.035, tz + 3.2], [k - 0.5, 0.035, tz + 3.2]],
+            'rgba(248, 250, 252, 0.8)'
+          );
+        }
+      }
+      // Dashed centerline
+      for (let cz = -33; cz < 84; cz += 9.5) {
+        clipAndFillPoly3D(
+          [[-0.22, 0.035, cz], [0.22, 0.035, cz], [0.22, 0.035, cz + 4.5], [-0.22, 0.035, cz + 4.5]],
+          'rgba(250, 204, 21, 0.82)'
+        );
+      }
+      // Touchdown zone aiming blocks
+      for (const zMark of [-25, 72]) {
+        clipAndFillPoly3D([[-3.8, 0.035, zMark], [-2.1, 0.035, zMark], [-2.1, 0.035, zMark + 5], [-3.8, 0.035, zMark + 5]], 'rgba(248, 250, 252, 0.72)');
+        clipAndFillPoly3D([[2.1, 0.035, zMark], [3.8, 0.035, zMark], [3.8, 0.035, zMark + 5], [2.1, 0.035, zMark + 5]], 'rgba(248, 250, 252, 0.72)');
+      }
+
+      // Runway number labels (36 / 18)
+      const rwyNumS = project3D(0, 0.06, -34.5);
+      if (rwyNumS.z > 0.6) {
+        const sc = getScreenCoord(rwyNumS);
+        ctx.font = `bold ${Math.max(8, 2.2 * sc.scale)}px monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = 'rgba(248, 250, 252, 0.78)';
+        ctx.fillText('36', sc.x, sc.y);
+      }
+      const rwyNumN = project3D(0, 0.06, 84.5);
+      if (rwyNumN.z > 0.6) {
+        const sc = getScreenCoord(rwyNumN);
+        ctx.font = `bold ${Math.max(8, 2.2 * sc.scale)}px monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = 'rgba(248, 250, 252, 0.78)';
+        ctx.fillText('18', sc.x, sc.y);
+      }
+
+      // Glowing runway edge & threshold lights
+      const lightGlowAlpha = environment.timeOfDay === 'DAY' ? 0.5 : 0.95;
+      for (let lz = -45; lz <= 95; lz += 14) {
+        const isEnd = lz === -45 || lz >= 81;
+        const color = lz === -45 ? `rgba(16, 185, 129, ${lightGlowAlpha})` : isEnd ? `rgba(251, 191, 36, ${lightGlowAlpha})` : `rgba(254, 249, 195, ${lightGlowAlpha})`;
+        for (const lx of [-7.6, 7.6]) {
+          const lp = project3D(lx, 0.25, lz);
+          if (lp.z > 0.5 && lp.z < 360) {
+            const ls = getScreenCoord(lp);
+            const r = Math.max(1.5, 0.35 * ls.scale);
+            ctx.beginPath();
+            ctx.arc(ls.x, ls.y, r * 2.2, 0, Math.PI * 2);
+            ctx.fillStyle = color.replace(`${lightGlowAlpha})`, `${lightGlowAlpha * 0.28})`);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(ls.x, ls.y, r, 0, Math.PI * 2);
+            ctx.fillStyle = color;
+            ctx.fill();
           }
         }
       }
-      ctx.stroke();
-    }
 
-    // Draw lines along Z axis
-    for (let zLim = gridStart; zLim <= gridEnd; zLim += gridSpacing) {
-      ctx.beginPath();
-      let first = true;
-      for (let xLim = gridStart; xLim <= gridEnd; xLim += 5) {
-        const p = project3D(xLim, 0, zLim);
-        if (p.z > 0.5) {
-          const sc = getScreenCoord(p);
-          if (first) {
-            ctx.moveTo(sc.x, sc.y);
-            first = false;
-          } else {
-            ctx.lineTo(sc.x, sc.y);
+      // PAPI glideslope lights beside south touchdown zone (-10.5, 0.3, -26)
+      const distFromTDZ = Math.max(6, Math.abs(d.rz - (-25)));
+      const approachAngle = Math.atan2(Math.max(0, d.ry), distFromTDZ); // radians
+      for (let i = 0; i < 4; i++) {
+        const thresholdAngle = 0.08 + i * 0.032; // ~4.5° to ~10°
+        const isHigh = approachAngle > thresholdAngle;
+        const pp = project3D(-10.5 - i * 1.1, 0.35, -26);
+        if (pp.z > 0.6 && pp.z < 360) {
+          const ps = getScreenCoord(pp);
+          ctx.beginPath();
+          ctx.arc(ps.x, ps.y, Math.max(2, 0.35 * ps.scale), 0, Math.PI * 2);
+          ctx.fillStyle = isHigh ? '#f8fafc' : '#ef4444';
+          ctx.fill();
+        }
+      }
+
+      // --- 7. Animated Control Tower (x: 20, z: -10) ---
+      const twBase = project3D(20, 0, -10);
+      const twTop = project3D(20, 14, -10);
+      if (twBase.z > 0.5 && twTop.z > 0.5) {
+        const bS = getScreenCoord(twBase);
+        const tS = getScreenCoord(twTop);
+        // Shaft
+        ctx.beginPath();
+        ctx.moveTo(bS.x, bS.y);
+        ctx.lineTo(tS.x, tS.y);
+        ctx.strokeStyle = environment.timeOfDay === 'DAY' ? '#cbd5e1' : '#64748b';
+        ctx.lineWidth = Math.max(4, 2.2 * tS.scale);
+        ctx.stroke();
+        // Observation cab
+        const cabW = Math.max(8, 4.6 * tS.scale);
+        const cabH = Math.max(5, 2.4 * tS.scale);
+        ctx.fillStyle = '#0f172a';
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.5;
+        ctx.fillRect(tS.x - cabW / 2, tS.y - cabH, cabW, cabH);
+        ctx.strokeRect(tS.x - cabW / 2, tS.y - cabH, cabW, cabH);
+        // Glowing cab glass
+        ctx.fillStyle = environment.timeOfDay === 'DAY' ? 'rgba(125, 211, 252, 0.6)' : 'rgba(253, 224, 71, 0.65)';
+        ctx.fillRect(tS.x - cabW * 0.42, tS.y - cabH * 0.78, cabW * 0.84, cabH * 0.45);
+        // Blinking red aviation beacon
+        const blink = Math.sin(nowSec * 4.5) > 0;
+        const antTip = project3D(20, 17.5, -10);
+        if (antTip.z > 0.5) {
+          const aS = getScreenCoord(antTip);
+          ctx.beginPath();
+          ctx.moveTo(tS.x, tS.y - cabH);
+          ctx.lineTo(aS.x, aS.y);
+          ctx.strokeStyle = '#94a3b8';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          if (blink) {
+            ctx.beginPath();
+            ctx.arc(aS.x, aS.y, 3.2, 0, Math.PI * 2);
+            ctx.fillStyle = '#ef4444';
+            ctx.fill();
           }
         }
       }
-      ctx.stroke();
-    }
 
-    // --- Draw Core Launch Landing Pad (H symbol) ---
-    const padP = project3D(0, 0.05, 0); // slightly offset off ground to prevent clip rendering
-    if (padP.z > 0.4) {
-      const padS = getScreenCoord(padP);
-      const radPixels = 6.0 * padS.scale;
+      // --- 8. Dynamic Animated Windsock beside runway (-12, z: -18) ---
+      const wsBase = project3D(-12, 0, -18);
+      const wsTop = project3D(-12, 6.2, -18);
+      if (wsBase.z > 0.5 && wsTop.z > 0.5) {
+        const bS = getScreenCoord(wsBase);
+        const tS = getScreenCoord(wsTop);
+        ctx.beginPath();
+        ctx.moveTo(bS.x, bS.y);
+        ctx.lineTo(tS.x, tS.y);
+        ctx.strokeStyle = '#cbd5e1';
+        ctx.lineWidth = Math.max(1.5, 0.35 * tS.scale);
+        ctx.stroke();
 
-      // Translucent concrete launch pad circles
-      ctx.beginPath();
-      ctx.arc(padS.x, padS.y, radPixels, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(100, 116, 139, 0.25)';
-      ctx.fill();
-      ctx.strokeStyle = '#00ffcc';
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
+        const wsRad = (environment.windDirection * Math.PI) / 180;
+        const liftFactor = Math.min(1, environment.windSpeed / 12);
+        const flutter = Math.sin(nowSec * (4 + environment.windSpeed * 0.5)) * 0.25 * liftFactor;
+        const sockLen = 3.2;
+        for (let seg = 0; seg < 4; seg++) {
+          const t0 = seg / 4;
+          const t1 = (seg + 1) / 4;
+          const p0 = project3D(
+            -12 + Math.cos(wsRad) * sockLen * t0 * (0.35 + 0.65 * liftFactor),
+            6.2 - (1 - liftFactor) * 1.4 * t0 + flutter * t0,
+            -18 + Math.sin(wsRad) * sockLen * t0 * (0.35 + 0.65 * liftFactor)
+          );
+          const p1 = project3D(
+            -12 + Math.cos(wsRad) * sockLen * t1 * (0.35 + 0.65 * liftFactor),
+            6.2 - (1 - liftFactor) * 1.4 * t1 + flutter * t1,
+            -18 + Math.sin(wsRad) * sockLen * t1 * (0.35 + 0.65 * liftFactor)
+          );
+          if (p0.z > 0.5 && p1.z > 0.5) {
+            const s0 = getScreenCoord(p0);
+            const s1 = getScreenCoord(p1);
+            ctx.beginPath();
+            ctx.moveTo(s0.x, s0.y);
+            ctx.lineTo(s1.x, s1.y);
+            ctx.strokeStyle = seg % 2 === 0 ? '#f97316' : '#f8fafc';
+            ctx.lineWidth = Math.max(2, (1.1 - seg * 0.16) * tS.scale);
+            ctx.stroke();
+          }
+        }
+      }
 
-      // Big H visual code
-      ctx.font = `bold ${Math.max(12, 4.5 * padS.scale)}px sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#00ffcc';
-      ctx.fillText('H', padS.x, padS.y);
-    }
+      // --- 9. Stylized 3D Pine Trees around the Airfield ---
+      const trunkColor = environment.timeOfDay === 'DAY' ? '#5c4033' : '#2d201a';
+      const foliageColor =
+        environment.timeOfDay === 'DAY'
+          ? 'rgba(34, 94, 58, 0.88)'
+          : environment.timeOfDay === 'SUNSET'
+            ? 'rgba(38, 62, 54, 0.85)'
+            : 'rgba(15, 42, 36, 0.85)';
+      treesRef.current.forEach((tr) => {
+        const tb = project3D(tr.x, 0, tr.z);
+        const tt = project3D(tr.x, tr.h, tr.z);
+        if (tb.z > 1 && tb.z < 460 && tt.z > 1) {
+          const bS = getScreenCoord(tb);
+          const tS = getScreenCoord(tt);
+          // Ground shadow under tree
+          ctx.beginPath();
+          ctx.ellipse(bS.x + 2, bS.y, Math.max(2, tr.r * 1.1 * bS.scale), Math.max(1, tr.r * 0.35 * bS.scale), 0, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
+          ctx.fill();
+          // Trunk
+          ctx.beginPath();
+          ctx.moveTo(bS.x, bS.y);
+          ctx.lineTo(tS.x, bS.y - (bS.y - tS.y) * 0.35);
+          ctx.strokeStyle = trunkColor;
+          ctx.lineWidth = Math.max(1.2, 0.5 * bS.scale);
+          ctx.stroke();
+          // Layered cone foliage
+          const halfW = Math.max(3, tr.r * tS.scale);
+          ctx.beginPath();
+          ctx.moveTo(tS.x, tS.y);
+          ctx.lineTo(bS.x - halfW, bS.y - (bS.y - tS.y) * 0.22);
+          ctx.lineTo(bS.x + halfW, bS.y - (bS.y - tS.y) * 0.22);
+          ctx.closePath();
+          ctx.fillStyle = foliageColor;
+          ctx.fill();
+        }
+      });
+
+      // --- 10. Floating Wind-Streak Dust Particles ---
+      if (environment.windSpeed > 0.3) {
+        const wRad = (environment.windDirection * Math.PI) / 180;
+        const streakLen = Math.min(2.2, 0.25 + environment.windSpeed * 0.12);
+        ctx.strokeStyle =
+          environment.timeOfDay === 'DAY'
+            ? 'rgba(255, 255, 255, 0.22)'
+            : 'rgba(0, 255, 204, 0.18)';
+        ctx.lineWidth = 1;
+        windDustRef.current.forEach((pt) => {
+          const p0 = project3D(pt.x, pt.y, pt.z);
+          const p1 = project3D(pt.x + Math.cos(wRad) * streakLen, pt.y, pt.z + Math.sin(wRad) * streakLen);
+          if (p0.z > 1.2 && p1.z > 1.2) {
+            const s0 = getScreenCoord(p0);
+            const s1 = getScreenCoord(p1);
+            ctx.beginPath();
+            ctx.moveTo(s0.x, s0.y);
+            ctx.lineTo(s1.x, s1.y);
+            ctx.stroke();
+          }
+        });
+      }
+
+      // --- 11. Draw Core Launch Landing Pad (H symbol) ---
+      const padP = project3D(0, 0.05, 0); // slightly offset off ground to prevent clip rendering
+      if (padP.z > 0.4) {
+        const padS = getScreenCoord(padP);
+        const radPixels = 5.5 * padS.scale;
+
+        ctx.beginPath();
+        ctx.arc(padS.x, padS.y, radPixels, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.35)';
+        ctx.fill();
+        ctx.strokeStyle = '#00ffcc';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.font = `bold ${Math.max(10, 4.0 * padS.scale)}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#00ffcc';
+        ctx.fillText('H', padS.x, padS.y);
+      }
+
+      // --- 12. Ground Contact Shadows (Aircraft & Cargo) ---
+      if (d.ry > 0.15) {
+        const shP = project3D(d.rx, 0.04, d.rz);
+        if (shP.z > 0.4) {
+          const shS = getScreenCoord(shP);
+          const altFade = Math.max(0.08, 0.55 - d.ry * 0.012);
+          const shSpread = (dronePreset === 'fixedwing' ? 2.6 : 1.5) * (1 + Math.min(1.8, d.ry * 0.025));
+          const rxPx = Math.max(3, shSpread * shS.scale);
+          ctx.beginPath();
+          ctx.ellipse(shS.x, shS.y, rxPx, rxPx * 0.38, 0, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(0, 0, 0, ${altFade})`;
+          ctx.fill();
+        }
+      }
+
+      // --- 13. Runway Mission Checkpoints ---
+      if (currentMissionId === 'RUNWAY') {
+        const drawRunwayHoop = (x: number, y: number, z: number, radius: number, color: string, label: string) => {
+          const gp = project3D(x, y, z);
+          if (gp.z > 0.5) {
+            const gs = getScreenCoord(gp);
+            const rPix = Math.max(8, radius * gs.scale);
+            ctx.beginPath();
+            ctx.arc(gs.x, gs.y, rPix, 0, Math.PI * 2);
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 3.5;
+            ctx.stroke();
+
+            ctx.font = 'bold 10px monospace';
+            ctx.fillStyle = color;
+            ctx.textAlign = 'center';
+            ctx.fillText(label, gs.x, gs.y - rPix - 10);
+          }
+        };
+
+        if (runwayPhaseRef.current === 'TAKEOFF') {
+          drawRunwayHoop(0, 13, 88, 9.5, '#00ffcc', 'DEPARTURE GATE');
+        } else if (runwayPhaseRef.current === 'APPROACH') {
+          drawRunwayHoop(0, 11, -85, 11, '#f59e0b', 'FINAL APPROACH HOOP');
+        } else if (runwayPhaseRef.current === 'LANDING') {
+          const tdzP = project3D(0, 1.5, -20);
+          if (tdzP.z > 0.5) {
+            const tdzS = getScreenCoord(tdzP);
+            ctx.font = 'bold 11px monospace';
+            ctx.fillStyle = '#10b981';
+            ctx.textAlign = 'center';
+            ctx.fillText('▼ TOUCHDOWN ZONE · CUT THROTTLE', tdzS.x, tdzS.y - 16);
+          }
+        }
+      }
 
     // --- Draw Target Drop Pad (For Cargo Mission) ---
     if (currentMissionId === 'CARGO') {
@@ -1770,7 +2477,7 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
 
       // Add static grain depending on drone coordinates (analogue video link breaks at distance!)
       const distFromStart = Math.sqrt(d.rx*d.rx + d.rz*d.rz);
-      const noiseThreshold = Math.min(0.25, (distFromStart / 200) * 0.15); // max 25% grain noise
+      const noiseThreshold = Math.min(0.25, (distFromStart / 600) * 0.15); // max 25% grain noise
       if (noiseThreshold > 0.01) {
         ctx.fillStyle = `rgba(255, 255, 255, ${noiseThreshold * 0.45})`;
         for (let ni = 0; ni < 18; ni++) {
@@ -1781,6 +2488,128 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
         }
       }
     }
+
+      // --- Corner Mini-Radar (1.2km x 1.2km Valley Map) ---
+      if (!isVrMode && eye === 'full' && width > 420 && height > 260) {
+        const rSize = 112;
+        const rPad = 16;
+        const rx = width - rSize - rPad;
+        const ry = height - rSize - 68;
+        const rCx = rx + rSize / 2;
+        const rCy = ry + rSize / 2;
+        const mapScale = (rSize / 2 - 6) / 600; // maps ±600m into radar box
+
+        ctx.save();
+        ctx.fillStyle = 'rgba(10, 14, 22, 0.72)';
+        ctx.strokeStyle = 'rgba(0, 255, 204, 0.32)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(rx, ry, rSize, rSize, 8);
+        ctx.fill();
+        ctx.stroke();
+
+        // Subtle crosshairs
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+        ctx.beginPath();
+        ctx.moveTo(rx + 6, rCy);
+        ctx.lineTo(rx + rSize - 6, rCy);
+        ctx.moveTo(rCx, ry + 6);
+        ctx.lineTo(rCx, ry + rSize - 6);
+        ctx.stroke();
+
+        const toRad = (wx: number, wz: number) => ({
+          x: rCx + wx * mapScale,
+          y: rCy - wz * mapScale,
+        });
+
+        // Runway strip on radar
+        const rwyTop = toRad(0, 95);
+        const rwyBot = toRad(0, -45);
+        ctx.strokeStyle = 'rgba(226, 232, 240, 0.65)';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(rwyBot.x, rwyBot.y);
+        ctx.lineTo(rwyTop.x, rwyTop.y);
+        ctx.stroke();
+
+        // Launch pad dot
+        const padPt = toRad(0, 0);
+        ctx.fillStyle = '#00ffcc';
+        ctx.beginPath();
+        ctx.arc(padPt.x, padPt.y, 2, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Windmills
+        ctx.fillStyle = 'rgba(248, 113, 113, 0.7)';
+        [
+          { x: -15, z: 45 },
+          { x: 30, z: -10 },
+          { x: -30, z: -30 },
+        ].forEach((wm) => {
+          const wp = toRad(wm.x, wm.z);
+          ctx.fillRect(wp.x - 1.2, wp.y - 1.2, 2.4, 2.4);
+        });
+
+        // Mission targets
+        if (currentMissionId === 'RACING') {
+          levelGates.current.forEach((g) => {
+            if (g.passed) return;
+            const gp = toRad(g.position.x, g.position.z);
+            ctx.fillStyle = g.active ? '#10b981' : 'rgba(239, 68, 68, 0.65)';
+            ctx.beginPath();
+            ctx.arc(gp.x, gp.y, g.active ? 3.2 : 1.8, 0, Math.PI * 2);
+            ctx.fill();
+          });
+        } else if (currentMissionId === 'CARGO') {
+          const cp = toRad(levelCargo.current.position.x, levelCargo.current.position.z);
+          const dp = toRad(-30, 20);
+          ctx.fillStyle = '#eab308';
+          ctx.fillRect(cp.x - 2, cp.y - 2, 4, 4);
+          ctx.strokeStyle = '#eab308';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(dp.x, dp.y, 3.2, 0, Math.PI * 2);
+          ctx.stroke();
+        } else if (currentMissionId === 'RUNWAY') {
+          const targetPt =
+            runwayPhaseRef.current === 'TAKEOFF'
+              ? toRad(0, 88)
+              : runwayPhaseRef.current === 'APPROACH'
+                ? toRad(0, -85)
+                : toRad(0, -20);
+          ctx.fillStyle = runwayPhaseRef.current === 'APPROACH' ? '#f59e0b' : '#00ffcc';
+          ctx.beginPath();
+          ctx.arc(targetPt.x, targetPt.y, 3.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Player heading chevron
+        const me = toRad(d.rx, d.rz);
+        ctx.save();
+        ctx.translate(me.x, me.y);
+        // Forward vector is (-sinY, cosY); canvas Y is inverted (-cosY)
+        ctx.rotate(Math.atan2(-Math.sin(d.yaw), Math.cos(d.yaw)));
+        ctx.fillStyle = '#00ffcc';
+        ctx.beginPath();
+        ctx.moveTo(0, -5);
+        ctx.lineTo(3.5, 4);
+        ctx.lineTo(0, 2);
+        ctx.lineTo(-3.5, 4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+
+        // Compact labels & wind indicator
+        ctx.font = 'bold 8px monospace';
+        ctx.fillStyle = 'rgba(203, 213, 225, 0.75)';
+        ctx.textAlign = 'center';
+        ctx.fillText('N', rCx, ry + 10);
+        ctx.textAlign = 'left';
+        ctx.fillStyle = 'rgba(0, 255, 204, 0.75)';
+        ctx.fillText('1.2km', rx + 5, ry + rSize - 5);
+
+        ctx.restore();
+      }
 
       ctx.restore();
     }
@@ -1873,7 +2702,7 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
   const exportFlightLog = () => {
     const listToExport = isReplayModeRef.current ? lastSessionFrames.current : activeSessionFrames.current;
     if (listToExport.length === 0) {
-      alert("No flight data to export yet. Take off first!");
+      showToast('No flight data recorded yet — take off first!', 'info');
       return;
     }
     
@@ -1895,9 +2724,10 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
       link.click();
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
+      showToast(`Exported ${listToExport.length} frames to JSON.`, 'success');
     } catch (err) {
       console.error(err);
-      alert("Error exporting flight log!");
+      showToast('Error exporting flight log.', 'error');
     }
   };
 
@@ -1916,14 +2746,13 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
           applyReplayFrame(0);
           setReplayMode(true);
           setPlayingReplay(true);
-          
-          alert(`Success! Loaded Flight Log: ${parsed.frames.length} frames.`);
+          showToast(`Loaded flight log (${parsed.frames.length} frames).`, 'success');
         } else {
-          alert("Invalid Flight Log format. No frames found.");
+          showToast('Invalid flight log format — no frames found.', 'error');
         }
       } catch (err) {
         console.error(err);
-        alert("Failed to parse Flight Log JSON file.");
+        showToast('Failed to parse flight log JSON file.', 'error');
       }
     };
     reader.readAsText(file);
@@ -1944,7 +2773,7 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
         />
 
         {/* Floating Utilities Top buttons triggers */}
-        <div className="absolute top-4 left-4 sm:left-44 z-30 flex gap-2 pointer-events-auto">
+        <div className={`absolute top-4 z-30 flex gap-2 pointer-events-auto transition-all ${isPanelOpen ? 'left-4 sm:left-40' : 'left-28 sm:left-56'}`}>
           <button
             id="camera-view-toggle"
             onClick={() => setCameraView((prev) => {
@@ -1954,7 +2783,7 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
               return 'FPV';
             })}
             className="p-2 px-3 bg-neutral-900/80 hover:bg-neutral-800 rounded-lg text-xs font-mono font-bold text-neutral-200 border border-neutral-800 shadow-md flex items-center gap-1.5 transition pointer-events-auto active:scale-95"
-            title="Toggle Perspective Camera perspective profile (C key)"
+            title="Toggle Perspective Camera profile (C key)"
           >
             <Eye className="w-4 h-4 text-[#00ffcc]" /> CAM: {cameraView}
           </button>
@@ -1989,7 +2818,35 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
           )}
         </div>
 
-        {/* Transparent high-contrast FPV HUD overlay HUD displays on top of canvas */}
+        {/* Non-blocking Toast Banner */}
+        {toast && (
+          <div className="absolute top-16 left-1/2 -translate-x-1/2 z-50 pointer-events-none">
+            <div className={`px-3.5 py-1.5 rounded-lg border text-xs font-mono font-bold shadow-xl backdrop-blur-md ${
+              toast.type === 'success'
+                ? 'bg-emerald-950/90 border-emerald-500/70 text-emerald-300'
+                : toast.type === 'error'
+                  ? 'bg-rose-950/90 border-rose-500/70 text-rose-300'
+                  : 'bg-neutral-900/90 border-[#00ffcc]/50 text-[#00ffcc]'
+            }`}>
+              {toast.msg}
+            </div>
+          </div>
+        )}
+
+        {/* Compact Top-Center Mission Objective Pill */}
+        {!isVrMode && missionStatusText && (
+          <div className="hidden xl:flex absolute top-4 left-1/2 -translate-x-1/2 z-20 pointer-events-none">
+            <div className={`px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold border backdrop-blur-md shadow-md ${
+              isMissionSuccess
+                ? 'bg-emerald-950/80 border-emerald-500/60 text-emerald-300'
+                : 'bg-neutral-950/70 border-neutral-800 text-neutral-200'
+            }`}>
+              {missionStatusText}
+            </div>
+          </div>
+        )}
+
+        {/* Transparent high-contrast FPV HUD overlay displays on top of canvas */}
         <TelemetryHUD
           telemetry={telemetry}
           mode={mode}
@@ -2003,9 +2860,10 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
           cargoDelivered={cargoDelivered}
           isVrMode={isVrMode}
         />
+      </div>
 
-        {/* Flight Data Recorder HUD Deck */}
-        <div className="absolute bottom-4 left-4 right-4 z-30 pointer-events-auto flex flex-col gap-2 bg-neutral-950/95 backdrop-blur-md rounded-xl p-3 border border-neutral-800 shadow-xl max-w-4xl mx-auto">
+      {/* Docked Flight Data Recorder Strip (outside viewport so it never overlaps HUD or runway) */}
+      <div className="z-30 shrink-0 flex flex-col gap-1.5 bg-neutral-950/95 px-4 py-2 border-t border-neutral-900">
           {/* Upper row: FDR status, frame metrics, camera toggling, and export */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] sm:text-xs font-mono">
             
@@ -2079,7 +2937,7 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
                       setReplayMode(true);
                       setPlayingReplay(true);
                     } else {
-                      alert("Take off and fly first to record some flight data!");
+                      showToast('Take off and fly first to record flight data!', 'info');
                     }
                   }}
                   disabled={activeSessionFrames.current.length <= 10}
@@ -2195,7 +3053,6 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
               }
             </span>
           </div>
-        </div>
       </div>
 
       {/* Dual Virtual RCTransmitter RCJoysticks (Simulating joystick triggers for click/drag controls) */}
@@ -2240,11 +3097,14 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
 
         {/* Info panel in center stick space */}
         <div className="hidden lg:flex flex-col items-center max-w-sm text-center">
-          <div className="flex items-center gap-1.5 text-xs font-bold text-neutral-400 font-mono uppercase mb-1">
-            <Gamepad className="w-4 h-4 text-neutral-500" /> Transmitter Connected
+          <div className="flex items-center gap-1.5 text-xs font-bold font-mono uppercase mb-1">
+            <Gamepad className={`w-4 h-4 ${gamepadName ? 'text-[#00ffcc]' : 'text-neutral-500'}`} />
+            <span className={gamepadName ? 'text-[#00ffcc]' : 'text-neutral-400'}>
+              {gamepadName ? `RC Pad: ${gamepadName}` : 'Transmitter Ready'}
+            </span>
           </div>
           <p className="text-[11px] text-neutral-500 leading-tight">
-            Use standard <kbd className="bg-neutral-900 text-neutral-300 p-0.5 px-1 font-mono rounded text-[10px] border border-neutral-800">W, A, S, D</kbd> and <kbd className="bg-neutral-900 text-neutral-300 p-0.5 px-1 font-mono rounded text-[10px] border border-neutral-800">Arrow keys</kbd> for rapid keyboard responses. Drag and lock the virtual transmitter joysticks for smooth continuous physical inputs.
+            Use <kbd className="bg-neutral-900 text-neutral-300 p-0.5 px-1 font-mono rounded text-[10px] border border-neutral-800">W, A, S, D</kbd>, <kbd className="bg-neutral-900 text-neutral-300 p-0.5 px-1 font-mono rounded text-[10px] border border-neutral-800">Arrow keys</kbd>, virtual sticks, or any USB gamepad / RC radio.
           </p>
         </div>
 

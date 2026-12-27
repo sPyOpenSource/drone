@@ -48,7 +48,7 @@ export interface Mission {
   name: string;
   description: string;
   difficulty: 'Beginner' | 'Intermediate' | 'Expert';
-  type: 'RACING' | 'CARGO' | 'FREE';
+  type: 'RACING' | 'CARGO' | 'FREE' | 'RUNWAY';
 }
 
 export interface RingGate {

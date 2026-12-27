@@ -300,6 +300,30 @@ export class DroneAudioEngine {
     }
   }
 
+  playTouchdown(intensity: number) {
+    if (!this.initialized || this.muted || !this.ctx || !this.mainGain) return;
+
+    try {
+      const clamped = Math.max(0.15, Math.min(1, intensity));
+      const time = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(95 + clamped * 45, time);
+      osc.frequency.exponentialRampToValueAtTime(34, time + 0.16);
+
+      gain.gain.setValueAtTime(0.08 * clamped, time);
+      gain.gain.exponentialRampToValueAtTime(0.001, time + 0.18);
+
+      osc.connect(gain);
+      gain.connect(this.mainGain);
+      osc.start();
+      osc.stop(time + 0.2);
+    } catch (e) {
+      // Ignored
+    }
+  }
+
   setMute(mute: boolean) {
     this.muted = mute;
     if (this.mainGain && this.ctx) {

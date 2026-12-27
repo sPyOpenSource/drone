@@ -5,7 +5,7 @@
 
 import React from 'react';
 import { FlightMode, EnvironmentSettings, Mission, DronePreset } from '../types';
-import { Eye, Wind, Sun, Volume2, VolumeX, Moon, RotateCcw, Compass, User, Globe, Activity, Plane } from 'lucide-react';
+import { Eye, Wind, Sun, Volume2, VolumeX, Moon, RotateCcw, Compass, User, Globe, Activity, Plane, PanelLeftClose } from 'lucide-react';
 
 interface ControlPanelProps {
   mode: FlightMode;
@@ -19,6 +19,9 @@ interface ControlPanelProps {
   dronePreset: DronePreset;
   setDronePreset: (preset: DronePreset) => void;
   bestScores: { [key: string]: number };
+  invertPitch: boolean;
+  setInvertPitch: (val: boolean) => void;
+  onCollapse: () => void;
 }
 
 export const ControlPanel: React.FC<ControlPanelProps> = ({
@@ -33,6 +36,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   dronePreset,
   setDronePreset,
   bestScores,
+  invertPitch,
+  setInvertPitch,
+  onCollapse,
 }) => {
   const handleWindSpeedChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setEnvironment((prev) => ({ ...prev, windSpeed: parseFloat(e.target.value) }));
@@ -63,18 +69,28 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const activeMission = missions.find(m => m.id === currentMissionId);
 
   return (
-    <div id="control-panel" className="w-[340px] bg-neutral-950 border-r border-neutral-900 flex flex-col justify-between h-full font-sans text-neutral-200 select-none overflow-y-auto">
+    <div id="control-panel" className="w-[310px] shrink-0 bg-neutral-950 border-r border-neutral-900 flex flex-col justify-between h-full font-sans text-neutral-200 select-none overflow-y-auto">
       
       {/* Upper Panel Sections */}
-      <div className="p-5 flex flex-col gap-6">
+      <div className="p-4 flex flex-col gap-5">
         
         {/* App Title & Header */}
-        <div className="flex flex-col gap-1 border-b border-neutral-900 pb-4">
-          <div className="flex items-center gap-2">
-            <span className="p-1 px-2 rounded text-[10px] font-bold bg-[#00ffcc] text-neutral-950 font-mono">V1.0.0</span>
-            <h1 className="text-lg font-black tracking-tight text-white uppercase font-mono">FPV DRONE PILOT</h1>
+        <div className="flex items-start justify-between gap-2 border-b border-neutral-900 pb-3.5">
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center gap-2">
+              <span className="p-0.5 px-1.5 rounded text-[10px] font-bold bg-[#00ffcc] text-neutral-950 font-mono">V1.0</span>
+              <h1 className="text-base font-black tracking-tight text-white uppercase font-mono">FPV DRONE PILOT</h1>
+            </div>
+            <p className="text-[11px] text-neutral-400">Tactical Multi-Mode Flight Simulator</p>
           </div>
-          <p className="text-xs text-neutral-400">Tactical Multi-Mode Flight Simulator</p>
+          <button
+            id="collapse-control-panel"
+            onClick={onCollapse}
+            className="p-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-neutral-400 hover:text-white transition"
+            title="Hide Control Panel for Full View"
+          >
+            <PanelLeftClose className="w-4 h-4" />
+          </button>
         </div>
 
         {/* Mission / Arena Selector */}
@@ -189,9 +205,20 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             </button>
           </div>
           {dronePreset === 'fixedwing' && (
-            <p className="text-[11px] text-neutral-300 leading-normal bg-neutral-900/50 p-2.5 rounded border border-[#00ffcc]/25 font-mono">
-              ✈️ Forward pusher-prop wing. Launches airborne at cruise speed! Bank left/right (◀/▶) for coordinated turns, keep airspeed above 33 km/h to avoid stalling.
-            </p>
+            <div className="flex flex-col gap-2 bg-neutral-900/50 p-2.5 rounded border border-[#00ffcc]/25 font-mono">
+              <p className="text-[11px] text-neutral-300 leading-normal">
+                Forward pusher-prop wing. Bank left/right (◀/▶) for coordinated turns and keep airspeed above 33 km/h to avoid stalling.
+              </p>
+              <label className="flex items-center justify-between text-[11px] text-neutral-300 cursor-pointer pt-1.5 border-t border-neutral-800">
+                <span>Invert Pitch (Pull = Climb)</span>
+                <input
+                  type="checkbox"
+                  checked={invertPitch}
+                  onChange={(e) => setInvertPitch(e.target.checked)}
+                  className="accent-[#00ffcc] w-3.5 h-3.5 cursor-pointer"
+                />
+              </label>
+            </div>
           )}
         </div>
 
