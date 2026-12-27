@@ -953,9 +953,9 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
 
       // --- Gyroscope rate solvers & Autolevel triggers ---
       if (mode === 'ANGLE' || mode === 'ALTHOLD') {
-        // In Angle/AltHold, stick controls target TILT angle (proportional limit, 35 degrees = ~0.6 rad)
+        // In Angle/AltHold, stick controls target TILT angle (ArrowUp => nose down / -pitch to accelerate forward)
         const targetRoll = (targetRollSpeed / rollRate) * 0.65;
-        const targetPitch = (targetPitchSpeed / pitchRate) * 0.65;
+        const targetPitch = -(targetPitchSpeed / pitchRate) * 0.65;
 
         // PID scale factor to return to level
         d.roll += (targetRoll - d.roll) * dt * 8.5;
@@ -964,7 +964,7 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
       } else {
         // ACRO mode: Direct stick rate rotation inputs (angular integration)
         d.roll += targetRollSpeed * dt;
-        d.pitch += targetPitchSpeed * dt;
+        d.pitch -= targetPitchSpeed * dt;
         d.yaw += targetYawSpeed * dt;
       }
 
@@ -996,7 +996,7 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
 
       // Thrust Direction rotators (Local vertical Z/Y rotated by yaw, pitch, and roll)
       const sinY = Math.sin(d.yaw), cosY = Math.cos(d.yaw);
-      const sinP = Math.sin(d.pitch), cosP = Math.cos(d.pitch);
+      const sinP = Math.sin(-d.pitch), cosP = Math.cos(d.pitch);
       const sinR = Math.sin(d.roll), cosR = Math.cos(d.roll);
 
       // Direction vector pointing normal (straight up) from drone's flat arms
@@ -1457,8 +1457,8 @@ export const FlightCanvas: React.FC<FlightCanvasProps> = ({
         const rx1 = dx * cY - dz * sY;
         const rz1 = dx * sY + dz * cY;
 
-        // Rotate around Camera pitch tilt (X axis)
-        const cP = Math.cos(-pitch), sP = Math.sin(-pitch);
+        // Rotate around Camera pitch tilt (X axis; +pitch = nose up, matching getAircraftBasis)
+        const cP = Math.cos(pitch), sP = Math.sin(pitch);
         const ry2 = dy * cP - rz1 * sP;
         const rz2 = dy * sP + rz1 * cP;
 
